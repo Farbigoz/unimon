@@ -1,0 +1,123 @@
+#pragma once
+
+/*
+ * Главное окно: вкладки графиков в центре, слева источники и дерево сигналов.
+ *
+ * Два вида файлов. Захват (.umrec) - принятые данные: сохраняется и открывается
+ * целиком, как захват логического анализатора. Рабочее пространство (.unimon) -
+ * какие графики открыты и какие лучи на них стоят; данных в нём нет. Последнее
+ * рабочее пространство запоминается между запусками само, источники - нет.
+ */
+
+#include "app/workspace.h"
+
+#include <QMainWindow>
+#include <QSet>
+
+#include <functional>
+
+class QLabel;
+class QMenu;
+class QTabWidget;
+class QTreeView;
+
+namespace um {
+
+class Engine;
+class PlotTab;
+class SignalFilterModel;
+class SignalTreeModel;
+
+class MainWindow : public QMainWindow
+{
+    Q_OBJECT
+
+public:
+    explicit MainWindow(QWidget *parent = nullptr);
+
+    Engine *engine() const { return m_engine; }
+
+    /* Новая вкладка графика; становится текущей. */
+    PlotTab *addPlotTab();
+
+    /* Текущая вкладка графика или nullptr, если вкладок нет. */
+    PlotTab *currentPlot() const;
+
+    int plotCount() const;
+    PlotTab *plot(int index) const;
+
+    /* Ставит сигналы на текущий график; если вкладок нет, заводит новую. */
+    void addToPlot(const QStringList &paths);
+
+    /* Графики и лучи как они есть сейчас, с положением окна и панелей. */
+    Workspace workspace() const;
+    void applyWorkspace(const Workspace &workspace);
+
+    /* Без диалогов: false и текст в error при неудаче. */
+    bool openWorkspaceFile(const QString &path, QString *error = nullptr);
+    bool saveWorkspaceFile(const QString &path, QString *error = nullptr);
+    bool openCaptureFile(const QString &path, QString *error = nullptr);
+    bool saveCaptureFile(const QString &path, QString *error = nullptr);
+
+    /* Захват или рабочее пространство - по расширению; об ошибке сообщает окном. */
+    void openFile(const QString &path);
+
+    /* Запоминает рабочее пространство и недавние файлы до следующего запуска. */
+    void saveSession();
+
+    /*
+     * Можно ли стереть текущий захват (новым захватом или открытием файла).
+     * Если несохранённых данных нет - да; иначе спрашивает пользователя и по
+     * его желанию сначала сохраняет.
+     */
+    bool confirmErase();
+
+    /* Подменяет вопрос к пользователю из confirmErase(); нужно тестам. */
+    void setEraseConfirm(std::function<bool()> handler) { m_eraseConfirm = std::move(handler); }
+
+protected:
+    void closeEvent(QCloseEvent *event) override;
+    void dragEnterEvent(QDragEnterEvent *event) override;
+    void dropEvent(QDropEvent *event) override;
+
+private:
+    void createMenus();
+    void refresh();
+    void updateTitle();
+    void updateChecks();
+    void rebuildRecentMenu();
+    void restoreExpansion(const QModelIndex &index);
+    void applyQuery(const QString &text);
+    void showTreeMenu(const QPoint &pos);
+    void renameTab(int index);
+    PlotTab *createTab(const QString &name);
+
+    void askOpenCapture();
+    bool askSaveCapture();
+    void askClearCapture();
+    void askOpenWorkspace();
+    void askSaveWorkspaceAs();
+    void saveWorkspaceOrAsk();
+    void newWorkspace();
+
+    Engine *m_engine;
+    SignalTreeModel *m_model;
+    SignalFilterModel *m_filter;
+    QTreeView *m_tree;
+    QTabWidget *m_tabs;
+    QLabel *m_totals;
+    QLabel *m_capture;
+    QMenu *m_recentMenu = nullptr;
+    int m_plotCounter = 0;
+
+    Session m_session;
+    std::function<bool()> m_eraseConfirm;
+
+    /* Раскрытые узлы дерева по ключам: дерево строится заново с каждым захватом. */
+    QSet<QString> m_expanded;
+    QSet<QString> m_seenDevices;
+    bool m_queryActive = false;
+    bool m_restoring = false; // дерево раскрывает сама программа: в m_expanded это не попадает
+};
+
+} // namespace um

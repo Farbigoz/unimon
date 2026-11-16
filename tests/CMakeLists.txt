@@ -1,0 +1,36 @@
+get_target_property(_unimon_qmake ${UNIMON_QT}::qmake IMPORTED_LOCATION)
+get_filename_component(_unimon_qt_bin "${_unimon_qmake}" DIRECTORY)
+
+function(unimon_add_test name)
+    add_executable(${name} ${name}.cpp testschema.h)
+    target_link_libraries(${name} PRIVATE ${UNIMON_QT}::Test unimon_ui)
+    unimon_setup_target(${name})
+    add_test(NAME ${name} COMMAND ${name})
+
+    # Windows: тестам нужны библиотеки Qt, а рядом с ними их может не быть.
+    if(WIN32 AND NOT CMAKE_VERSION VERSION_LESS 3.22)
+        set_property(TEST ${name} PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_unimon_qt_bin}")
+    endif()
+endfunction()
+
+# Разбор udiag проверяется против библиотеки отправителя; от остальной программы не зависит.
+add_executable(tst_udiag tst_udiag.cpp)
+target_link_libraries(tst_udiag PRIVATE ${UNIMON_QT}::Test unimon_proto)
+unimon_setup_target(tst_udiag)
+add_test(NAME tst_udiag COMMAND tst_udiag)
+if(WIN32 AND NOT CMAKE_VERSION VERSION_LESS 3.22)
+    set_property(TEST tst_udiag PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_unimon_qt_bin}")
+endif()
+
+unimon_add_test(tst_hsrframe)
+unimon_add_test(tst_deviceclock)
+unimon_add_test(tst_ingest)
+unimon_add_test(tst_recorder)
+unimon_add_test(tst_trace)
+unimon_add_test(tst_timeformat)
+unimon_add_test(tst_waveformview)
+unimon_add_test(tst_workspace)
+unimon_add_test(tst_signaltree)
+unimon_add_test(tst_engine)
+unimon_add_test(tst_adapterwatcher)
+unimon_add_test(tst_mainwindow)

@@ -1,0 +1,417 @@
+#include "app/workspace.h"
+
+#include <QDir>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonValue>
+#include <QSaveFile>
+#include <QSet>
+#include <QStandardPaths>
+
+namespace um {
+
+namespace {
+
+const QString kWorkspaceFormat = QStringLiteral("unimon-workspace");
+const QString kSessionFormat = QStringLiteral("unimon-session");
+const int kSessionVersion = 1;
+
+/* Больше этого double уже не представляет целые микросекунды точно. */
+const double kMaxSpanUs = 9007199254740992.0;
+
+QString timeModeName(const TimeMode mode)
+{
+    return mode == TimeMode::Pc ? QStringLiteral("pc") : QStringLiteral("device");
+}
+
+TimeMode timeModeFromName(const QString &name)
+{
+    if (name == QLatin1String("pc")) {
+        return TimeMode::Pc;
+    }
+
+    return TimeMode::Device;
+}
+
+QString styleName(const TraceStyle style)
+{
+    switch (style) {
+    case TraceStyle::Bit:
+        return QStringLiteral("bit");
+    case TraceStyle::State:
+        return QStringLiteral("state");
+    case TraceStyle::Analog:
+        return QStringLiteral("analog");
+    case TraceStyle::Auto:
+        break;
+    }
+
+    return QStringLiteral("auto");
+}
+
+TraceStyle styleFromName(const QString &name)
+{
+    if (name == QLatin1String("bit")) {
+        return TraceStyle::Bit;
+    }
+
+    if (name == QLatin1String("state")) {
+        return TraceStyle::State;
+    }
+
+    if (name == QLatin1String("analog")) {
+        return TraceStyle::Analog;
+    }
+
+    return TraceStyle::Auto;
+}
+
+QString toBase64(const QByteArray &data)
+{
+    return QString::fromLatin1(data.toBase64());
+}
+
+QByteArray fromBase64(const QJsonValue &value)
+{
+    return QByteArray::fromBase64(value.toString().toLatin1());
+}
+
+QJsonObject plotToJson(const PlotConfig &plot)
+{
+    QJsonArray traces;
+
+    for (const TraceConfig &trace : plot.traces) {
+        QJsonObject t;
+
+        t.insert(QStringLiteral("path"), trace.path);
+        t.insert(QStringLiteral("style"), styleName(trace.style));
+        t.insert(QStringLiteral("color"), trace.color);
+        traces.append(t);
+    }
+
+    QJsonObject o;
+
+    o.insert(QStringLiteral("name"), plot.name);
+    o.insert(QStringLiteral("timeMode"), timeModeName(plot.timeMode));
+    o.insert(QStringLiteral("axis"), plot.wallClock ? QStringLiteral("wall") : QStringLiteral("elapsed"));
+    o.insert(QStringLiteral("spanUs"), static_cast<double>(plot.spanUs));
+    o.insert(QStringLiteral("traces"), traces);
+
+    return o;
+}
+
+PlotConfig plotFromJson(const QJsonObject &o)
+{
+    const PlotConfig defaults;
+    PlotConfig plot;
+
+    plot.name = o.value(QStringLiteral("name")).toString();
+    plot.timeMode = timeModeFromName(o.value(QStringLiteral("timeMode")).toString());
+    plot.wallClock = (o.value(QStringLiteral("axis")).toString() == QLatin1String("wall"));
+    plot.spanUs = defaults.spanUs;
+
+    const QJsonValue span = o.value(QStringLiteral("spanUs"));
+
+    if (span.isDouble()) {
+        const double v = span.toDouble();
+
+        if (v > 0.0 && v <= kMaxSpanUs) {
+            plot.spanUs = static_cast<TimeUs>(v);
+        }
+    }
+
+    const QJsonArray traces = o.value(QStringLiteral("traces")).toArray();
+    QSet<QString> seen;
+
+    for (const QJsonValue &tv : traces) {
+        const QJsonObject t = tv.toObject();
+        TraceConfig trace;
+
+        trace.path = t.value(QStringLiteral("path")).toString();
+
+        if (trace.path.isEmpty() || seen.contains(trace.path)) {
+            continue;
+        }
+
+        seen.insert(trace.path);
+        trace.style = styleFromName(t.value(QStringLiteral("style")).toString());
+
+        const double color = t.value(QStringLiteral("color")).toDouble(0.0);
+
+        trace.color = (color >= 0.0 && color <= 2147483647.0) ? static_cast<int>(color) : 0;
+        plot.traces.append(trace);
+    }
+
+    return plot;
+}
+
+bool writeJson(const QString &path, const QJsonObject &json, QString *error)
+{
+    QSaveFile file(path);
+
+    if (!file.open(QIODevice::WriteOnly)) {
+        if (error) {
+            *error = QStringLiteral("Не удалось открыть файл для записи: %1 (%2)").arg(path, file.errorString());
+        }
+
+        return false;
+    }
+
+    const QByteArray data = QJsonDocument(json).toJson(QJsonDocument::Indented);
+
+    if (file.write(data) != data.size() || !file.commit()) {
+        if (error) {
+            *error = QStringLiteral("Не удалось записать файл: %1 (%2)").arg(path, file.errorString());
+        }
+
+        return false;
+    }
+
+    return true;
+}
+
+} // namespace
+
+bool operator==(const PlotConfig &a, const PlotConfig &b)
+{
+    return a.name == b.name && a.timeMode == b.timeMode && a.wallClock == b.wallClock && a.spanUs == b.spanUs
+           && a.traces == b.traces;
+}
+
+bool operator==(const Workspace &a, const Workspace &b)
+{
+    return a.plots == b.plots && a.current == b.current && a.windowGeometry == b.windowGeometry
+           && a.windowState == b.windowState;
+}
+
+QJsonObject Workspace::toJson() const
+{
+    QJsonArray plotArray;
+
+    for (const PlotConfig &plot : plots) {
+        plotArray.append(plotToJson(plot));
+    }
+
+    QJsonObject o;
+
+    o.insert(QStringLiteral("format"), kWorkspaceFormat);
+    o.insert(QStringLiteral("version"), kWorkspaceVersion);
+    o.insert(QStringLiteral("current"), current);
+    o.insert(QStringLiteral("plots"), plotArray);
+
+    if (!windowGeometry.isEmpty() || !windowState.isEmpty()) {
+        QJsonObject window;
+
+        window.insert(QStringLiteral("geometry"), toBase64(windowGeometry));
+        window.insert(QStringLiteral("state"), toBase64(windowState));
+        o.insert(QStringLiteral("window"), window);
+    }
+
+    return o;
+}
+
+bool Workspace::fromJson(const QJsonObject &json, Workspace &out, QString *error)
+{
+    if (json.value(QStringLiteral("format")).toString() != kWorkspaceFormat) {
+        if (error) {
+            *error = QStringLiteral("Это не файл рабочего пространства unimon.");
+        }
+
+        return false;
+    }
+
+    // Версия без числа считается первой: формат до её появления был таким же.
+    const int version = json.value(QStringLiteral("version")).toInt(1);
+
+    if (version > kWorkspaceVersion) {
+        if (error) {
+            *error = QStringLiteral("Файл создан более новой версией unimon (формат %1, поддерживается %2).")
+                         .arg(version)
+                         .arg(kWorkspaceVersion);
+        }
+
+        return false;
+    }
+
+    const QJsonValue plotsValue = json.value(QStringLiteral("plots"));
+
+    if (!plotsValue.isUndefined() && !plotsValue.isArray()) {
+        if (error) {
+            *error = QStringLiteral("Некорректный файл: \"plots\" должен быть массивом.");
+        }
+
+        return false;
+    }
+
+    Workspace ws;
+
+    for (const QJsonValue &pv : plotsValue.toArray()) {
+        ws.plots.append(plotFromJson(pv.toObject()));
+    }
+
+    const int current = json.value(QStringLiteral("current")).toInt(0);
+
+    ws.current = (current >= 0 && current < ws.plots.size()) ? current : 0;
+
+    const QJsonObject window = json.value(QStringLiteral("window")).toObject();
+
+    ws.windowGeometry = fromBase64(window.value(QStringLiteral("geometry")));
+    ws.windowState = fromBase64(window.value(QStringLiteral("state")));
+    out = ws;
+
+    return true;
+}
+
+bool Workspace::save(const QString &path, QString *error) const
+{
+    return writeJson(path, toJson(), error);
+}
+
+bool Workspace::load(const QString &path, Workspace &out, QString *error)
+{
+    QFile file(path);
+
+    if (!file.open(QIODevice::ReadOnly)) {
+        if (error) {
+            *error = QStringLiteral("Не удалось открыть файл: %1 (%2)").arg(path, file.errorString());
+        }
+
+        return false;
+    }
+
+    QJsonParseError parseError;
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &parseError);
+
+    if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
+        if (error) {
+            *error = parseError.error != QJsonParseError::NoError
+                         ? QStringLiteral("Файл повреждён: %1").arg(parseError.errorString())
+                         : QStringLiteral("Файл повреждён: ожидался объект JSON.");
+        }
+
+        return false;
+    }
+
+    return fromJson(doc.object(), out, error);
+}
+
+void Session::touchRecent(const QString &path)
+{
+    if (path.isEmpty()) {
+        return;
+    }
+
+#ifdef Q_OS_WIN
+    const Qt::CaseSensitivity cs = Qt::CaseInsensitive;
+#else
+    const Qt::CaseSensitivity cs = Qt::CaseSensitive;
+#endif
+
+    for (int i = recentWorkspaces.size() - 1; i >= 0; --i) {
+        if (recentWorkspaces.at(i).compare(path, cs) == 0) {
+            recentWorkspaces.removeAt(i);
+        }
+    }
+
+    recentWorkspaces.prepend(path);
+
+    while (recentWorkspaces.size() > kMaxRecent) {
+        recentWorkspaces.removeLast();
+    }
+}
+
+bool Session::save(const QString &path, QString *error) const
+{
+    QJsonArray recent;
+
+    for (const QString &r : recentWorkspaces) {
+        recent.append(r);
+    }
+
+    QJsonObject o;
+
+    o.insert(QStringLiteral("format"), kSessionFormat);
+    o.insert(QStringLiteral("version"), kSessionVersion);
+    o.insert(QStringLiteral("workspace"), workspace.toJson());
+    o.insert(QStringLiteral("workspacePath"), workspacePath);
+    o.insert(QStringLiteral("recent"), recent);
+    o.insert(QStringLiteral("captureDir"), captureDir);
+    o.insert(QStringLiteral("workspaceDir"), workspaceDir);
+
+    const QString dir = QFileInfo(path).absolutePath();
+
+    if (!QDir().mkpath(dir)) {
+        if (error) {
+            *error = QStringLiteral("Не удалось создать каталог: %1").arg(dir);
+        }
+
+        return false;
+    }
+
+    return writeJson(path, o, error);
+}
+
+bool Session::load(const QString &path, Session &out, QString *error)
+{
+    QFile file(path);
+
+    if (!file.open(QIODevice::ReadOnly)) {
+        if (error) {
+            *error = QStringLiteral("Не удалось открыть файл: %1 (%2)").arg(path, file.errorString());
+        }
+
+        return false;
+    }
+
+    QJsonParseError parseError;
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &parseError);
+
+    if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
+        if (error) {
+            *error = QStringLiteral("Файл сеанса повреждён.");
+        }
+
+        return false;
+    }
+
+    const QJsonObject o = doc.object();
+
+    if (o.value(QStringLiteral("format")).toString() != kSessionFormat) {
+        if (error) {
+            *error = QStringLiteral("Это не файл сеанса unimon.");
+        }
+
+        return false;
+    }
+
+    Session s;
+
+    // Испорченное рабочее пространство не должно стоить пользователю остальных настроек.
+    if (!Workspace::fromJson(o.value(QStringLiteral("workspace")).toObject(), s.workspace)) {
+        s.workspace = Workspace();
+    }
+
+    s.workspacePath = o.value(QStringLiteral("workspacePath")).toString();
+    s.captureDir = o.value(QStringLiteral("captureDir")).toString();
+    s.workspaceDir = o.value(QStringLiteral("workspaceDir")).toString();
+
+    for (const QJsonValue &rv : o.value(QStringLiteral("recent")).toArray()) {
+        const QString r = rv.toString();
+
+        if (!r.isEmpty()) {
+            s.recentWorkspaces.append(r);
+        }
+    }
+
+    out = s;
+
+    return true;
+}
+
+QString Session::defaultPath()
+{
+    return QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation) + QStringLiteral("/session.json");
+}
+
+} // namespace um

@@ -1,0 +1,143 @@
+#pragma once
+
+/*
+ * Связывает части приёма: источники и запись работают в потоке ввода-вывода,
+ * разбор и реестр - в потоке интерфейса. Метку времени ПК датаграмма получает
+ * ещё в потоке ввода-вывода, поэтому занятость интерфейса на время не влияет.
+ *
+ * Здесь же живёт понятие захвата. Захват начинается, когда включается первый
+ * источник: предыдущий захват стирается, время идёт с нуля. Когда выключается
+ * последний источник, захват останавливается и остаётся на экране. Всё принятое
+ * за захват пишется сырым потоком во временный файл; сохранить захват - значит
+ * скопировать этот файл, открыть - прогнать файл через конвейер приёма.
+ */
+
+#include "core/ingest.h"
+#include "core/registry.h"
+
+#include <QLockFile>
+#include <QObject>
+#include <QSet>
+#include <QThread>
+
+#include <memory>
+
+namespace um {
+
+class HsrSource;
+class Recorder;
+class UdpSource;
+
+class Engine : public QObject
+{
+    Q_OBJECT
+
+public:
+    enum class CaptureState {
+        Empty,   // ничего не принято и не открыто
+        Running, // источники включены, время идёт
+        Stopped, // источники выключены, принятое осталось
+        File,    // показан захват, открытый из файла
+    };
+
+    explicit Engine(QObject *parent = nullptr);
+    ~Engine() override;
+
+    Registry *registry() { return &m_registry; }
+    const Ingest *ingest() const { return &m_ingest; }
+
+    /*
+     * Источники. Вызовы дожидаются потока ввода-вывода: к возврату источник уже
+     * открыт или уже отказал, а захват начат или остановлен.
+     */
+    void startUdp(quint16 port);
+    void stopUdp();
+
+    void setHsrPort(quint16 port);
+    void openAdapter(const QString &id, const QString &description);
+    void closeAdapter(const QString &id);
+
+    void stopSources();
+
+    CaptureState captureState() const { return m_state; }
+
+    bool sourcesActive() const { return m_udpOn || !m_adapters.isEmpty(); }
+
+    /*
+     * В захвате есть принятые данные, которых нет в файле: новый захват или
+     * открытие файла их сотрёт. Идущий захват считается несохранённым всегда -
+     * после сохранения на ходу он продолжает пополняться.
+     */
+    bool hasUnsavedCapture() const;
+
+    /* Файл открытого захвата; пусто, если захват не из файла. */
+    QString captureFile() const { return m_capturePath; }
+
+    /* Когда начат захват, мс от 1970 (UTC); 0, если захвата нет. */
+    qint64 captureStartWallMs() const { return m_startWallMs; }
+
+    /* Почему захват не пишется во временный файл; пусто, если пишется. Такой захват сохранить нельзя. */
+    QString recordError() const { return m_recordError; }
+
+    /* Замечание к открытому файлу (например, что он оборван); пусто, если всё в порядке. */
+    QString captureNote() const { return m_captureNote; }
+
+    /* Стирает принятое. Идущий захват начинается заново с нуля. */
+    void clearCapture();
+
+    /*
+     * Выключает источники и показывает захват из файла. Если файл не открылся
+     * или это не захват, текущее состояние не меняется. Оборванный или
+     * испорченный в середине файл показывается до места порчи, см. captureNote().
+     */
+    bool openCapture(const QString &path, QString *error = nullptr);
+
+    /* Копирует захват в файл; идущий захват при этом продолжается. */
+    bool saveCapture(const QString &path, QString *error = nullptr);
+
+signals:
+    void udpStateChanged(bool listening, quint16 port, const QString &error);
+    void adapterStateChanged(const QString &id, bool open, const QString &error);
+
+    /* Изменилось состояние захвата, его файл или ошибка записи. */
+    void captureChanged();
+
+private:
+    template <class F>
+    void io(F &&f);
+
+    TimeUs startRecording();
+    void beginCapture(TimeUs originMono);
+    void endCaptureIfIdle();
+
+    void onLiveDatagrams(const QVector<um::Datagram> &batch);
+    void onAdapterState(const QString &id, bool open, const QString &error);
+    void onRecorderState(bool recording, const QString &path, const QString &error);
+
+    Registry m_registry;
+    Ingest m_ingest;
+
+    QThread m_ioThread;
+    UdpSource *m_udp;
+    HsrSource *m_hsr;
+    Recorder *m_recorder;
+
+    /* Что включено, по мнению потока интерфейса. */
+    bool m_udpOn = false;
+    QSet<QString> m_adapters;
+
+    CaptureState m_state = CaptureState::Empty;
+    bool m_saved = false;      // остановленный захват уже сохранён в файл
+    bool m_acceptLive = false; // датаграммы источников относятся к тому, что сейчас в реестре
+    TimeUs m_origin = 0;
+    qint64 m_startWallMs = 0;
+    QString m_tempPath;
+    QString m_capturePath;
+    QString m_recordError;
+    QString m_captureNote;
+
+    /* Пока замок держится, другой запуск программы не сочтёт временный файл брошенным. */
+    std::unique_ptr<QLockFile> m_tempLock;
+};
+
+} // namespace um

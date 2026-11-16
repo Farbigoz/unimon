@@ -1,0 +1,108 @@
+#pragma once
+
+/*
+ * Рабочее пространство: какие графики открыты и какие лучи на них стоят.
+ *
+ * Сохраняется в файл .unimon (JSON, UTF-8), чтобы набор экранов не собирать
+ * заново. Данных в нём нет - только пути сигналов; на другом стенде лучи
+ * отсутствующих сигналов остаются на экране и ждут своего сигнала.
+ *
+ * Источники (порт, сетевые карты) сюда не входят намеренно: они привязаны к
+ * машине и сами не запускаются.
+ *
+ * Формат файла:
+ *   {
+ *     "format": "unimon-workspace",
+ *     "version": 1,
+ *     "current": 0,                       // номер текущего графика
+ *     "plots": [
+ *       {
+ *         "name": "График 1",
+ *         "timeMode": "device",           // "device" | "pc"
+ *         "axis": "elapsed",              // "elapsed" - от начала захвата | "wall" - реальное время
+ *         "spanUs": 10000000,             // ширина окна по времени, мкс
+ *         "traces": [
+ *           { "path": "1A/K_OK/STATE", "style": "auto", "color": 0 }
+ *         ]                               // style: "auto" | "bit" | "state" | "analog"
+ *       }
+ *     ],
+ *     "window": { "geometry": "<base64>", "state": "<base64>" }   // необязательно
+ *   }
+ *
+ * Чтение терпимо к незнакомым ключам и к отсутствию необязательных. Файл с
+ * "version" больше kWorkspaceVersion не открывается: ошибка с понятным текстом.
+ */
+
+#include "app/traceconfig.h"
+#include "core/timebase.h"
+#include "core/trace.h"
+
+#include <QByteArray>
+#include <QJsonObject>
+#include <QString>
+#include <QStringList>
+#include <QVector>
+
+namespace um {
+
+constexpr int kWorkspaceVersion = 1;
+
+struct PlotConfig {
+    QString name;
+    TimeMode timeMode = TimeMode::Device;
+    bool wallClock = false; // шкала: реальное время вместо времени от начала захвата
+    TimeUs spanUs = 10000000;
+    QVector<TraceConfig> traces;
+};
+
+bool operator==(const PlotConfig &a, const PlotConfig &b);
+
+struct Workspace {
+    QVector<PlotConfig> plots;
+    int current = 0;
+
+    /* QMainWindow::saveGeometry() и saveState(); пусто - окно не трогать. */
+    QByteArray windowGeometry;
+    QByteArray windowState;
+
+    QJsonObject toJson() const;
+
+    /* false и текст в error, если это не рабочее пространство или версия новее известной. */
+    static bool fromJson(const QJsonObject &json, Workspace &out, QString *error = nullptr);
+
+    bool save(const QString &path, QString *error = nullptr) const;
+    static bool load(const QString &path, Workspace &out, QString *error = nullptr);
+};
+
+bool operator==(const Workspace &a, const Workspace &b);
+
+/*
+ * Состояние программы между запусками: рабочее пространство последнего сеанса,
+ * недавние файлы, последние каталоги. Один файл JSON в каталоге настроек.
+ *
+ * Формат: { "format": "unimon-session", "version": 1, "workspace": {...},
+ *           "workspacePath": "...", "recent": ["..."], "captureDir": "...",
+ *           "workspaceDir": "..." }
+ */
+struct Session {
+    Workspace workspace;
+    QString workspacePath;         // файл, из которого открыто рабочее пространство; пусто - без файла
+    QStringList recentWorkspaces;  // свежие первыми
+    QString captureDir;            // куда в последний раз сохраняли или откуда открывали захват
+    QString workspaceDir;
+
+    /* Ставит path первым в недавних, убирает повтор, обрезает список до kMaxRecent. */
+    void touchRecent(const QString &path);
+
+    bool save(const QString &path, QString *error = nullptr) const;
+
+    /* Отсутствующий или испорченный файл - не ошибка программы: false, out не меняется. */
+    static bool load(const QString &path, Session &out, QString *error = nullptr);
+
+    /* QStandardPaths::AppConfigLocation + "/session.json". */
+    static QString defaultPath();
+
+    static constexpr int kMaxRecent = 8;
+};
+
+} // namespace um

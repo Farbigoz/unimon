@@ -1,0 +1,923 @@
+#include "app/mainwindow.h"
+
+#include "app/engine.h"
+#include "app/plottab.h"
+#include "app/signaltreemodel.h"
+#include "app/sourcespanel.h"
+#include "app/waveformview.h"
+#include "core/timeformat.h"
+
+#include <QAction>
+#include <QApplication>
+#include <QClipboard>
+#include <QCloseEvent>
+#include <QDateTime>
+#include <QDir>
+#include <QDockWidget>
+#include <QDragEnterEvent>
+#include <QDropEvent>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QHeaderView>
+#include <QInputDialog>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMenu>
+#include <QMenuBar>
+#include <QMessageBox>
+#include <QMimeData>
+#include <QPushButton>
+#include <QStandardPaths>
+#include <QStatusBar>
+#include <QTabBar>
+#include <QTabWidget>
+#include <QTimer>
+#include <QToolBar>
+#include <QToolButton>
+#include <QTreeView>
+#include <QUrl>
+#include <QVBoxLayout>
+
+namespace um {
+
+namespace {
+
+constexpr int kRefreshMs = 200;
+constexpr int kMessageMs = 10000;
+
+const QString kCaptureSuffix = QStringLiteral(".umrec");
+const QString kWorkspaceSuffix = QStringLiteral(".unimon");
+
+QString captureFilter()
+{
+    return QStringLiteral("Захват unimon (*.umrec);;Все файлы (*)");
+}
+
+QString workspaceFilter()
+{
+    return QStringLiteral("Рабочее пространство unimon (*.unimon);;Все файлы (*)");
+}
+
+QString defaultDir()
+{
+    return QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + QStringLiteral("/unimon");
+}
+
+/* Диалог сохранения расширение сам не дописывает. */
+QString withSuffix(const QString &path, const QString &suffix)
+{
+    return path.endsWith(suffix, Qt::CaseInsensitive) ? path : path + suffix;
+}
+
+/* Первый локальный файл из перетаскиваемого, если это захват или рабочее пространство. */
+QString droppedFile(const QMimeData *mime)
+{
+    if (!mime->hasUrls()) {
+        return QString();
+    }
+
+    const QList<QUrl> urls = mime->urls();
+
+    for (const QUrl &url : urls) {
+        const QString path = url.toLocalFile();
+
+        if (path.endsWith(kCaptureSuffix, Qt::CaseInsensitive) || path.endsWith(kWorkspaceSuffix, Qt::CaseInsensitive)) {
+            return path;
+        }
+    }
+
+    return QString();
+}
+
+} // namespace
+
+MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
+{
+    setAcceptDrops(true);
+    resize(1500, 900);
+
+    m_engine = new Engine(this);
+    m_model = new SignalTreeModel(m_engine->registry(), this);
+    m_filter = new SignalFilterModel(this);
+    m_filter->setSourceModel(m_model);
+
+    /* В центре - вкладки графиков. */
+    m_tabs = new QTabWidget;
+    m_tabs->setObjectName(QStringLiteral("plotTabs"));
+    m_tabs->setTabsClosable(true);
+    m_tabs->setMovable(true);
+    m_tabs->setDocumentMode(true);
+
+    auto *newTab = new QToolButton;
+
+    newTab->setText(QStringLiteral("+ график"));
+    newTab->setAutoRaise(true);
+    newTab->setToolTip(QStringLiteral("Новая вкладка графика. Двойной щелчок по вкладке - переименовать."));
+    m_tabs->setCornerWidget(newTab, Qt::TopRightCorner);
+    setCentralWidget(m_tabs);
+
+    connect(newTab, &QToolButton::clicked, this, &MainWindow::addPlotTab);
+    connect(m_tabs->tabBar(), &QTabBar::tabBarDoubleClicked, this, &MainWindow::renameTab);
+    connect(m_tabs, &QTabWidget::currentChanged, this, &MainWindow::updateChecks);
+    connect(m_tabs, &QTabWidget::tabCloseRequested, this, [this](const int index) {
+        QWidget *page = m_tabs->widget(index);
+
+        m_tabs->removeTab(index);
+        page->deleteLater();
+
+        /* Без вкладок полоса вкладок схлопывается вместе с кнопкой "+ график": одна вкладка есть всегда. */
+        if (m_tabs->count() == 0) {
+            addPlotTab();
+        }
+    });
+
+    /* Слева - источники и дерево сигналов. */
+    auto *sourcesDock = new QDockWidget(QStringLiteral("Источники"), this);
+
+    sourcesDock->setObjectName(QStringLiteral("sourcesDock"));
+    auto *sources = new SourcesPanel(m_engine);
+
+    /* Включение первого источника начинает новый захват и стирает прежний. */
+    sources->setStartGuard([this] { return confirmErase(); });
+    sourcesDock->setWidget(sources);
+    addDockWidget(Qt::LeftDockWidgetArea, sourcesDock);
+
+    auto *signalsPanel = new QWidget;
+    auto *layout = new QVBoxLayout(signalsPanel);
+    auto *query = new QLineEdit;
+
+    layout->setContentsMargins(4, 4, 4, 4);
+    query->setObjectName(QStringLiteral("signalQuery"));
+    query->setPlaceholderText(QStringLiteral("Поиск по пути: слова через пробел, например «k_ok state»"));
+    query->setClearButtonEnabled(true);
+
+    m_tree = new QTreeView;
+    m_tree->setObjectName(QStringLiteral("signalTree"));
+    m_tree->setModel(m_filter);
+    m_tree->setUniformRowHeights(true);
+    m_tree->setAlternatingRowColors(true);
+    m_tree->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    m_tree->setContextMenuPolicy(Qt::CustomContextMenu);
+    m_tree->setDragEnabled(true);
+    m_tree->setDragDropMode(QAbstractItemView::DragOnly);
+    m_tree->setExpandsOnDoubleClick(false);
+    m_tree->header()->setStretchLastSection(false);
+    m_tree->header()->setSectionResizeMode(SignalTreeModel::ColValue, QHeaderView::Stretch);
+    m_tree->setColumnWidth(SignalTreeModel::ColName, 190);
+    m_tree->setColumnWidth(SignalTreeModel::ColType, 70);
+    m_tree->setColumnWidth(SignalTreeModel::ColStored, 90);
+    m_tree->setColumnWidth(SignalTreeModel::ColAge, 80);
+
+    layout->addWidget(query);
+    layout->addWidget(m_tree, 1);
+
+    auto *signalsDock = new QDockWidget(QStringLiteral("Сигналы"), this);
+
+    signalsDock->setObjectName(QStringLiteral("signalsDock"));
+    signalsDock->setWidget(signalsPanel);
+    addDockWidget(Qt::LeftDockWidgetArea, signalsDock);
+
+    resizeDocks({signalsDock}, {560}, Qt::Horizontal);
+    resizeDocks({sourcesDock, signalsDock}, {330, 570}, Qt::Vertical);
+
+    m_capture = new QLabel;
+    m_totals = new QLabel;
+    statusBar()->addWidget(m_capture);
+    statusBar()->addPermanentWidget(m_totals);
+
+    createMenus();
+
+    QMenu *view = menuBar()->addMenu(QStringLiteral("Вид"));
+
+    view->addAction(sourcesDock->toggleViewAction());
+    view->addAction(signalsDock->toggleViewAction());
+
+    connect(query, &QLineEdit::textChanged, this, &MainWindow::applyQuery);
+
+    connect(m_tree, &QTreeView::customContextMenuRequested, this, &MainWindow::showTreeMenu);
+
+    /* Двойной щелчок: сигнал встаёт на график, устройство и группа раскрываются. */
+    connect(m_tree, &QTreeView::doubleClicked, this, [this](const QModelIndex &index) {
+        const QModelIndex first = index.sibling(index.row(), 0);
+
+        if (first.data(SignalTreeModel::PathRole).toString().isEmpty()) {
+            m_tree->setExpanded(first, !m_tree->isExpanded(first));
+        } else {
+            addToPlot(m_filter->signalPaths({first}));
+        }
+    });
+
+    /* Галочка в дереве ставит луч на текущий график и убирает его оттуда. */
+    connect(m_model, &SignalTreeModel::signalToggled, this, [this](const QString &path, const bool on) {
+        if (on) {
+            addToPlot({path});
+        } else if (PlotTab *tab = currentPlot()) {
+            tab->view()->removeSignal(path);
+        }
+    });
+
+    /* Запоминается только то, что раскрыл и свернул пользователь, и не во время поиска. */
+    connect(m_tree, &QTreeView::expanded, this, [this](const QModelIndex &index) {
+        if (!m_restoring && !m_queryActive) {
+            m_expanded.insert(index.data(SignalTreeModel::KeyRole).toString());
+        }
+    });
+    connect(m_tree, &QTreeView::collapsed, this, [this](const QModelIndex &index) {
+        if (!m_restoring && !m_queryActive) {
+            m_expanded.remove(index.data(SignalTreeModel::KeyRole).toString());
+        }
+    });
+
+    /*
+     * Дерево строится заново с каждым захватом. Впервые увиденное устройство
+     * раскрываем сразу - пользователю не нужно искать, что появилось; дальше
+     * узлы раскрыты так, как их оставил пользователь.
+     */
+    connect(m_filter, &QAbstractItemModel::rowsInserted, this,
+            [this](const QModelIndex &parent, const int first, const int last) {
+        const bool nested = m_restoring;
+
+        m_restoring = true;
+
+        for (int row = first; row <= last; row++) {
+            const QModelIndex index = m_filter->index(row, 0, parent);
+
+            if (!parent.isValid()) {
+                const QString key = index.data(SignalTreeModel::KeyRole).toString();
+
+                if (!m_seenDevices.contains(key)) {
+                    m_seenDevices.insert(key);
+                    m_expanded.insert(key);
+                }
+            }
+
+            restoreExpansion(index);
+        }
+
+        /* Узел без строк раскрыть нельзя: раскрываем, когда строки появились. */
+        if (parent.isValid()) {
+            restoreExpansion(parent);
+        }
+
+        m_restoring = nested;
+    });
+
+    /* Выход из Windows окно может и не закрыть обычным путём. */
+    connect(qApp, &QGuiApplication::commitDataRequest, this, [this] { saveSession(); });
+
+    connect(m_engine, &Engine::captureChanged, this, [this] {
+        updateTitle();
+        refresh();
+    });
+
+    auto *timer = new QTimer(this);
+
+    connect(timer, &QTimer::timeout, this, &MainWindow::refresh);
+    timer->start(kRefreshMs);
+
+    /* Последний сеанс; при первом запуске файла нет и окно остаётся как собрано выше. */
+    Session::load(Session::defaultPath(), m_session);
+    applyWorkspace(m_session.workspace);
+    rebuildRecentMenu();
+    updateTitle();
+    refresh();
+}
+
+void MainWindow::createMenus()
+{
+    QMenu *file = menuBar()->addMenu(QStringLiteral("Файл"));
+    auto *bar = addToolBar(QStringLiteral("Захват"));
+
+    bar->setObjectName(QStringLiteral("captureToolBar"));
+    bar->setToolButtonStyle(Qt::ToolButtonTextOnly);
+
+    const auto add = [this, file](const QString &text, const QKeySequence &shortcut, const auto slot) {
+        QAction *action = file->addAction(text);
+
+        action->setShortcut(shortcut);
+        connect(action, &QAction::triggered, this, slot);
+
+        return action;
+    };
+
+    QAction *open = add(QStringLiteral("Открыть захват…"), QKeySequence(Qt::CTRL | Qt::Key_O), &MainWindow::askOpenCapture);
+    QAction *save = add(QStringLiteral("Сохранить захват…"), QKeySequence(Qt::CTRL | Qt::Key_S), &MainWindow::askSaveCapture);
+    QAction *clear = add(QStringLiteral("Очистить захват"), QKeySequence(Qt::CTRL | Qt::Key_L), &MainWindow::askClearCapture);
+
+    open->setToolTip(QStringLiteral("Показать захват, сохранённый в файл. Приём при этом останавливается."));
+    save->setToolTip(QStringLiteral("Сохранить всё принятое за захват: все сигналы, а не только выведенные на графики."));
+    clear->setToolTip(QStringLiteral("Стереть принятое. Идущий захват начнётся заново с нуля; графики и лучи останутся."));
+
+    file->addSeparator();
+    add(QStringLiteral("Новое рабочее пространство"), QKeySequence(), &MainWindow::newWorkspace);
+    add(QStringLiteral("Открыть рабочее пространство…"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_O),
+        &MainWindow::askOpenWorkspace);
+    add(QStringLiteral("Сохранить рабочее пространство"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S),
+        &MainWindow::saveWorkspaceOrAsk);
+    add(QStringLiteral("Сохранить рабочее пространство как…"), QKeySequence(), &MainWindow::askSaveWorkspaceAs);
+    m_recentMenu = file->addMenu(QStringLiteral("Недавние рабочие пространства"));
+
+    file->addSeparator();
+
+    QAction *quit = file->addAction(QStringLiteral("Выход"));
+
+    quit->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Q));
+    connect(quit, &QAction::triggered, this, &QWidget::close);
+
+    bar->addAction(open);
+    bar->addAction(save);
+    bar->addAction(clear);
+}
+
+PlotTab *MainWindow::createTab(const QString &name)
+{
+    auto *tab = new PlotTab(m_engine->registry());
+
+    connect(tab->view(), &WaveformView::tracesChanged, this, [this, tab] {
+        if (tab == currentPlot()) {
+            updateChecks();
+        }
+    });
+
+    m_plotCounter++;
+    m_tabs->setCurrentIndex(m_tabs->addTab(tab, name.isEmpty() ? QStringLiteral("График %1").arg(m_plotCounter) : name));
+
+    return tab;
+}
+
+PlotTab *MainWindow::addPlotTab()
+{
+    return createTab(QString());
+}
+
+PlotTab *MainWindow::currentPlot() const
+{
+    return qobject_cast<PlotTab *>(m_tabs->currentWidget());
+}
+
+int MainWindow::plotCount() const
+{
+    return m_tabs->count();
+}
+
+PlotTab *MainWindow::plot(const int index) const
+{
+    return qobject_cast<PlotTab *>(m_tabs->widget(index));
+}
+
+void MainWindow::addToPlot(const QStringList &paths)
+{
+    if (paths.isEmpty()) {
+        return;
+    }
+
+    PlotTab *tab = currentPlot();
+
+    if (!tab) {
+        tab = addPlotTab();
+    }
+
+    tab->view()->addSignals(paths);
+}
+
+void MainWindow::updateChecks()
+{
+    QSet<QString> checked;
+
+    if (const PlotTab *tab = currentPlot()) {
+        const QStringList paths = tab->view()->tracePaths();
+
+        for (const QString &path : paths) {
+            checked.insert(path);
+        }
+    }
+
+    m_model->setCheckedPaths(checked);
+}
+
+void MainWindow::applyQuery(const QString &text)
+{
+    /* Флаг - до смены отбора: строки возвращаются в дерево уже внутри setQuery. */
+    m_queryActive = !text.trimmed().isEmpty();
+    m_restoring = true;
+    m_filter->setQuery(text);
+
+    if (m_queryActive) {
+        m_tree->expandAll();
+    } else {
+        /* Поиск раскрывал всё подряд: возвращаем дерево к тому, как его оставил пользователь. */
+        m_tree->collapseAll();
+
+        for (int row = 0; row < m_filter->rowCount(); row++) {
+            restoreExpansion(m_filter->index(row, 0));
+        }
+    }
+
+    m_restoring = false;
+}
+
+void MainWindow::restoreExpansion(const QModelIndex &index)
+{
+    if (!index.isValid() || m_filter->rowCount(index) == 0) {
+        return;
+    }
+
+    /* При поиске дерево раскрыто целиком, чтобы найденное было видно. */
+    if (m_queryActive || m_expanded.contains(index.data(SignalTreeModel::KeyRole).toString())) {
+        m_tree->expand(index);
+    }
+
+    for (int row = 0; row < m_filter->rowCount(index); row++) {
+        restoreExpansion(m_filter->index(row, 0, index));
+    }
+}
+
+Workspace MainWindow::workspace() const
+{
+    Workspace ws;
+
+    for (int i = 0; i < m_tabs->count(); i++) {
+        PlotConfig config = plot(i)->config();
+
+        config.name = m_tabs->tabText(i);
+        ws.plots.append(config);
+    }
+
+    ws.current = qMax(0, m_tabs->currentIndex());
+    ws.windowGeometry = saveGeometry();
+    ws.windowState = saveState();
+
+    return ws;
+}
+
+void MainWindow::applyWorkspace(const Workspace &workspace)
+{
+    while (m_tabs->count() > 0) {
+        QWidget *page = m_tabs->widget(0);
+
+        m_tabs->removeTab(0);
+        page->deleteLater();
+    }
+
+    m_plotCounter = 0;
+
+    for (const PlotConfig &config : workspace.plots) {
+        createTab(config.name)->applyConfig(config);
+    }
+
+    if (m_tabs->count() == 0) {
+        addPlotTab();
+    }
+
+    m_tabs->setCurrentIndex(qBound(0, workspace.current, m_tabs->count() - 1));
+
+    if (!workspace.windowGeometry.isEmpty()) {
+        restoreGeometry(workspace.windowGeometry);
+    }
+
+    if (!workspace.windowState.isEmpty()) {
+        restoreState(workspace.windowState);
+    }
+
+    /* У открытого или остановленного захвата слежение показало бы только его конец. */
+    if (!m_engine->registry()->clockRunning()) {
+        for (int i = 0; i < m_tabs->count(); i++) {
+            plot(i)->view()->fitAll();
+        }
+    }
+
+    updateChecks();
+}
+
+bool MainWindow::openWorkspaceFile(const QString &path, QString *error)
+{
+    Workspace ws;
+
+    if (!Workspace::load(path, ws, error)) {
+        return false;
+    }
+
+    applyWorkspace(ws);
+
+    m_session.workspacePath = path;
+    m_session.workspaceDir = QFileInfo(path).absolutePath();
+    m_session.touchRecent(path);
+    rebuildRecentMenu();
+    updateTitle();
+
+    return true;
+}
+
+bool MainWindow::saveWorkspaceFile(const QString &path, QString *error)
+{
+    if (!workspace().save(path, error)) {
+        return false;
+    }
+
+    m_session.workspacePath = path;
+    m_session.workspaceDir = QFileInfo(path).absolutePath();
+    m_session.touchRecent(path);
+    rebuildRecentMenu();
+    updateTitle();
+    statusBar()->showMessage(QStringLiteral("Рабочее пространство сохранено: %1").arg(QDir::toNativeSeparators(path)),
+                             kMessageMs);
+
+    return true;
+}
+
+bool MainWindow::openCaptureFile(const QString &path, QString *error)
+{
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+
+    const bool ok = m_engine->openCapture(path, error);
+
+    QApplication::restoreOverrideCursor();
+
+    if (!ok) {
+        return false;
+    }
+
+    m_session.captureDir = QFileInfo(path).absolutePath();
+
+    /* Запись показывается целиком, как захват логического анализатора. */
+    for (int i = 0; i < m_tabs->count(); i++) {
+        plot(i)->view()->fitAll();
+    }
+
+    return true;
+}
+
+bool MainWindow::saveCaptureFile(const QString &path, QString *error)
+{
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+
+    const bool ok = m_engine->saveCapture(path, error);
+
+    QApplication::restoreOverrideCursor();
+
+    if (!ok) {
+        return false;
+    }
+
+    m_session.captureDir = QFileInfo(path).absolutePath();
+    statusBar()->showMessage(QStringLiteral("Захват сохранён: %1").arg(QDir::toNativeSeparators(path)), kMessageMs);
+
+    return true;
+}
+
+void MainWindow::openFile(const QString &path)
+{
+    const bool isWorkspace = path.endsWith(kWorkspaceSuffix, Qt::CaseInsensitive);
+    QString error;
+
+    /* Открытый файл захвата заменит то, что принято сейчас. */
+    if (!isWorkspace && !confirmErase()) {
+        return;
+    }
+
+    if (isWorkspace ? openWorkspaceFile(path, &error) : openCaptureFile(path, &error)) {
+        return;
+    }
+
+    /* Недавний файл, которого больше нет, из списка уходит. */
+    if (isWorkspace && !QFileInfo::exists(path) && m_session.recentWorkspaces.removeAll(path) > 0) {
+        rebuildRecentMenu();
+    }
+
+    QMessageBox::warning(this, QStringLiteral("unimon"),
+                         QStringLiteral("Не удалось открыть %1:\n%2").arg(QDir::toNativeSeparators(path), error));
+}
+
+bool MainWindow::confirmErase()
+{
+    if (!m_engine->hasUnsavedCapture()) {
+        return true;
+    }
+
+    if (m_eraseConfirm) {
+        return m_eraseConfirm();
+    }
+
+    /* Захват, который не писался на диск, сохранить нельзя: и предлагать нечего. */
+    const bool canSave = m_engine->recordError().isEmpty();
+    QMessageBox box(QMessageBox::Question, QStringLiteral("Несохранённый захват"), QString(),
+                    QMessageBox::Discard | QMessageBox::Cancel, this);
+
+    if (canSave) {
+        box.setText(QStringLiteral("Принятые данные не сохранены и будут стёрты.\nСохранить захват в файл?"));
+        box.addButton(QMessageBox::Save)->setText(QStringLiteral("Сохранить…"));
+        box.button(QMessageBox::Discard)->setText(QStringLiteral("Не сохранять"));
+        box.setDefaultButton(QMessageBox::Save);
+    } else {
+        box.setText(QStringLiteral("Принятые данные будут стёрты. Сохранить их нельзя: захват не записывался на диск (%1).")
+                        .arg(m_engine->recordError()));
+        box.button(QMessageBox::Discard)->setText(QStringLiteral("Стереть"));
+        box.setDefaultButton(QMessageBox::Cancel);
+    }
+
+    box.button(QMessageBox::Cancel)->setText(QStringLiteral("Отмена"));
+
+    switch (box.exec()) {
+    case QMessageBox::Save:
+        return askSaveCapture();
+    case QMessageBox::Discard:
+        return true;
+    default:
+        break;
+    }
+
+    return false;
+}
+
+void MainWindow::saveSession()
+{
+    m_session.workspace = workspace();
+    m_session.save(Session::defaultPath());
+}
+
+void MainWindow::askOpenCapture()
+{
+    const QString dir = m_session.captureDir.isEmpty() ? defaultDir() : m_session.captureDir;
+    const QString path = QFileDialog::getOpenFileName(this, QStringLiteral("Открыть захват"), dir, captureFilter());
+
+    if (!path.isEmpty()) {
+        openFile(path);
+    }
+}
+
+bool MainWindow::askSaveCapture()
+{
+    if (m_engine->captureState() == Engine::CaptureState::Empty) {
+        statusBar()->showMessage(QStringLiteral("Сохранять нечего: захват пуст"), kMessageMs);
+
+        return false;
+    }
+
+    const QString dir = m_session.captureDir.isEmpty() ? defaultDir() : m_session.captureDir;
+    const QDateTime started = QDateTime::fromMSecsSinceEpoch(m_engine->captureStartWallMs());
+
+    QDir().mkpath(dir);
+
+    QString path = QFileDialog::getSaveFileName(
+        this, QStringLiteral("Сохранить захват"),
+        QStringLiteral("%1/%2.umrec").arg(dir, started.toString(QStringLiteral("yyyyMMdd_HHmmss"))), captureFilter());
+
+    if (path.isEmpty()) {
+        return false;
+    }
+
+    path = withSuffix(path, kCaptureSuffix);
+
+    QString error;
+
+    if (!saveCaptureFile(path, &error)) {
+        QMessageBox::warning(this, QStringLiteral("unimon"),
+                             QStringLiteral("Не удалось сохранить %1:\n%2").arg(QDir::toNativeSeparators(path), error));
+
+        return false;
+    }
+
+    return true;
+}
+
+void MainWindow::askClearCapture()
+{
+    if (m_engine->captureState() == Engine::CaptureState::Empty) {
+        return;
+    }
+
+    const auto answer = QMessageBox::question(
+        this, QStringLiteral("Очистить захват"),
+        QStringLiteral("Стереть все принятые данные?\nГрафики и лучи останутся. Несохранённый захват будет потерян."),
+        QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+
+    if (answer == QMessageBox::Yes) {
+        m_engine->clearCapture();
+    }
+}
+
+void MainWindow::askOpenWorkspace()
+{
+    const QString dir = m_session.workspaceDir.isEmpty() ? defaultDir() : m_session.workspaceDir;
+    const QString path = QFileDialog::getOpenFileName(this, QStringLiteral("Открыть рабочее пространство"), dir,
+                                                      workspaceFilter());
+
+    if (!path.isEmpty()) {
+        openFile(path);
+    }
+}
+
+void MainWindow::askSaveWorkspaceAs()
+{
+    const QString dir = m_session.workspaceDir.isEmpty() ? defaultDir() : m_session.workspaceDir;
+
+    QDir().mkpath(dir);
+
+    QString path = QFileDialog::getSaveFileName(this, QStringLiteral("Сохранить рабочее пространство"), dir,
+                                                workspaceFilter());
+
+    if (path.isEmpty()) {
+        return;
+    }
+
+    path = withSuffix(path, kWorkspaceSuffix);
+
+    QString error;
+
+    if (!saveWorkspaceFile(path, &error)) {
+        QMessageBox::warning(this, QStringLiteral("unimon"),
+                             QStringLiteral("Не удалось сохранить %1:\n%2").arg(QDir::toNativeSeparators(path), error));
+    }
+}
+
+void MainWindow::saveWorkspaceOrAsk()
+{
+    if (m_session.workspacePath.isEmpty()) {
+        askSaveWorkspaceAs();
+        return;
+    }
+
+    QString error;
+
+    if (!saveWorkspaceFile(m_session.workspacePath, &error)) {
+        QMessageBox::warning(this, QStringLiteral("unimon"),
+                             QStringLiteral("Не удалось сохранить %1:\n%2")
+                                 .arg(QDir::toNativeSeparators(m_session.workspacePath), error));
+    }
+}
+
+void MainWindow::newWorkspace()
+{
+    Workspace empty;
+
+    /* Окно и панели остаются как есть: новым становится только набор графиков. */
+    applyWorkspace(empty);
+    m_session.workspacePath.clear();
+    updateTitle();
+}
+
+void MainWindow::rebuildRecentMenu()
+{
+    m_recentMenu->clear();
+
+    const QStringList recent = m_session.recentWorkspaces;
+
+    for (const QString &path : recent) {
+        QAction *action = m_recentMenu->addAction(QDir::toNativeSeparators(path));
+
+        /* Открытие перестраивает это же меню: делаем это не из обработчика его пункта. */
+        connect(action, &QAction::triggered, this, [this, path] {
+            QTimer::singleShot(0, this, [this, path] { openFile(path); });
+        });
+    }
+
+    m_recentMenu->setEnabled(!m_session.recentWorkspaces.isEmpty());
+}
+
+void MainWindow::updateTitle()
+{
+    QString title = QStringLiteral("unimon");
+
+    if (!m_session.workspacePath.isEmpty()) {
+        title += QStringLiteral(" — ") + QFileInfo(m_session.workspacePath).completeBaseName();
+    }
+
+    if (!m_engine->captureFile().isEmpty()) {
+        title += QStringLiteral(" — ") + QFileInfo(m_engine->captureFile()).fileName();
+    }
+
+    setWindowTitle(title);
+}
+
+void MainWindow::renameTab(const int index)
+{
+    if (index < 0) {
+        return;
+    }
+
+    bool ok = false;
+    const QString name = QInputDialog::getText(this, QStringLiteral("Имя вкладки"), QStringLiteral("Имя:"),
+                                               QLineEdit::Normal, m_tabs->tabText(index), &ok);
+
+    if (ok && !name.trimmed().isEmpty()) {
+        m_tabs->setTabText(index, name.trimmed());
+    }
+}
+
+void MainWindow::refresh()
+{
+    m_model->refreshValues();
+
+    const Ingest::Totals &t = m_engine->ingest()->totals();
+    const Registry *r = m_engine->registry();
+    QString text = QStringLiteral("Датаграмм: %1 · устройств: %2 · сигналов: %3")
+                       .arg(t.datagrams)
+                       .arg(r->deviceCount())
+                       .arg(r->signalCount());
+
+    if (t.unknown) {
+        text += QStringLiteral(" · неопознанных: %1").arg(t.unknown);
+    }
+
+    if (t.bad) {
+        text += QStringLiteral(" · повреждённых: %1").arg(t.bad);
+    }
+
+    if (t.noSchema) {
+        text += QStringLiteral(" · до прихода схемы: %1").arg(t.noSchema);
+    }
+
+    if (t.badSchema) {
+        text += QStringLiteral(" · схем отвергнуто: %1").arg(t.badSchema);
+    }
+
+    m_totals->setText(text);
+
+    const QString length = formatDuration(r->now());
+    const QString started =
+        QDateTime::fromMSecsSinceEpoch(m_engine->captureStartWallMs()).toString(QStringLiteral("dd.MM.yyyy HH:mm:ss"));
+    QString capture;
+
+    switch (m_engine->captureState()) {
+    case Engine::CaptureState::Empty:
+        capture = QStringLiteral("Захвата нет: включите источник или откройте файл захвата");
+        break;
+    case Engine::CaptureState::Running:
+        capture = QStringLiteral("Идёт захват · %1 · начат %2").arg(length, started);
+        break;
+    case Engine::CaptureState::Stopped:
+        capture = QStringLiteral("Захват остановлен · %1 · начат %2").arg(length, started);
+        break;
+    case Engine::CaptureState::File:
+        capture = QStringLiteral("Захват из файла · %1 · записан %2").arg(length, started);
+        break;
+    }
+
+    if (!m_engine->recordError().isEmpty()) {
+        capture += QStringLiteral(" · на диск не пишется, сохранить захват не получится: %1").arg(m_engine->recordError());
+    }
+
+    if (!m_engine->captureNote().isEmpty()) {
+        capture += QStringLiteral(" · ") + m_engine->captureNote();
+    }
+
+    m_capture->setText(capture);
+}
+
+void MainWindow::showTreeMenu(const QPoint &pos)
+{
+    const QStringList paths = m_filter->signalPaths(m_tree->selectionModel()->selectedRows());
+
+    if (paths.isEmpty()) {
+        return;
+    }
+
+    QMenu menu(this);
+
+    connect(menu.addAction(QStringLiteral("Добавить на график")), &QAction::triggered, this,
+            [this, paths] { addToPlot(paths); });
+    connect(menu.addAction(QStringLiteral("Добавить на новый график")), &QAction::triggered, this, [this, paths] {
+        addPlotTab();
+        addToPlot(paths);
+    });
+    menu.addSeparator();
+    connect(menu.addAction(QStringLiteral("Копировать путь")), &QAction::triggered, this,
+            [paths] { QApplication::clipboard()->setText(paths.join(QLatin1Char('\n'))); });
+
+    menu.exec(m_tree->viewport()->mapToGlobal(pos));
+}
+
+void MainWindow::closeEvent(QCloseEvent *event)
+{
+    /* Временный файл захвата удаляется при выходе: несохранённое пропало бы молча. */
+    if (!confirmErase()) {
+        event->ignore();
+        return;
+    }
+
+    saveSession();
+    QMainWindow::closeEvent(event);
+}
+
+void MainWindow::dragEnterEvent(QDragEnterEvent *event)
+{
+    if (!droppedFile(event->mimeData()).isEmpty()) {
+        event->acceptProposedAction();
+    }
+}
+
+void MainWindow::dropEvent(QDropEvent *event)
+{
+    const QString path = droppedFile(event->mimeData());
+
+    if (path.isEmpty()) {
+        return;
+    }
+
+    event->acceptProposedAction();
+
+    /* Диалог об ошибке не должен держать перетаскивание в проводнике. */
+    QTimer::singleShot(0, this, [this, path] { openFile(path); });
+}
+
+} // namespace um

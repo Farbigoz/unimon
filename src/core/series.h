@@ -1,0 +1,67 @@
+#pragma once
+
+/*
+ * История одного сигнала: отсчёты хранятся только при смене значения.
+ *
+ * У отсчёта две метки времени (ПК и устройства), чтобы ось времени можно было
+ * переключать на уже записанных данных. Поколение (см. DeviceClock) запрещает
+ * склейку через границу сегмента: первый отсчёт после разрыва пишется всегда.
+ */
+
+#include "core/timebase.h"
+
+#include <vector>
+
+namespace um {
+
+class SignalSeries
+{
+public:
+    /*
+     * Новый отсчёт. Обычно сохраняется только смена значения. При event отсчёт
+     * сохраняется всегда: это событие со своим временем, и повтор того же
+     * значения - отдельное событие.
+     *
+     * Время устройства внутри поколения не убывает: отсчёт, пришедший с меньшим
+     * временем, чем предыдущий, ставится на время предыдущего (чтение истории
+     * ищет по времени делением пополам).
+     */
+    void append(TimeUs pc, TimeUs dev, qint64 value, quint32 generation, bool event = false);
+
+    /* Стирает историю и счётчики; предел числа отсчётов остаётся. */
+    void clear();
+
+    int size() const { return static_cast<int>(m_value.size()); }
+    bool isEmpty() const { return m_value.empty(); }
+
+    TimeUs pcAt(const int i) const { return m_pc[static_cast<size_t>(i)]; }
+    TimeUs devAt(const int i) const { return m_dev[static_cast<size_t>(i)]; }
+    qint64 valueAt(const int i) const { return m_value[static_cast<size_t>(i)]; }
+
+    qint64 lastValue() const { return m_value.back(); }
+
+    /* Последний приём сигнала, в том числе с прежним значением. */
+    TimeUs lastSeenPc() const { return m_lastSeenPc; }
+    TimeUs lastSeenDev() const { return m_lastSeenDev; }
+
+    /* Сколько раз сигнал был принят и сколько из них сохранено. */
+    quint64 received() const { return m_received; }
+    quint64 stored() const { return m_stored; }
+
+    /* Предел числа хранимых отсчётов; при превышении отбрасываются самые старые. */
+    void setCapacity(size_t capacity);
+
+private:
+    std::vector<TimeUs> m_pc;
+    std::vector<TimeUs> m_dev;
+    std::vector<qint64> m_value;
+
+    quint32 m_lastGeneration = 0;
+    TimeUs m_lastSeenPc = 0;
+    TimeUs m_lastSeenDev = 0;
+    quint64 m_received = 0;
+    quint64 m_stored = 0;
+    size_t m_capacity = 1000000;
+};
+
+} // namespace um

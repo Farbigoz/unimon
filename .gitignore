@@ -1,0 +1,7 @@
+/build*/
+/cmake-build*/
+/.idea/
+/.vscode/
+/.qtcreator/
+CMakeLists.txt.user*
+*.umrec
