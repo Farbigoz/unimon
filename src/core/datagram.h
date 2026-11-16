@@ -21,6 +21,22 @@ struct Datagram {
 
 using DatagramBatch = QVector<Datagram>;
 
+/*
+ * Имя источника у датаграммы, которую никто не принимал: это сообщение схемы,
+ * известной программе до начала захвата. Такие датаграммы вписываются в начало
+ * файла захвата, чтобы он разбирался и без рассылки схемы внутри себя. По ним
+ * узнаётся только схема: во время, счётчики и потери они не идут.
+ */
+inline QString knownSchemaSource()
+{
+    return QStringLiteral("<schema>");
+}
+
+inline bool isKnownSchema(const Datagram &d)
+{
+    return d.source == knownSchemaSource();
+}
+
 } // namespace um
 
 Q_DECLARE_METATYPE(um::Datagram)

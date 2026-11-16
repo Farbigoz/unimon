@@ -270,6 +270,18 @@ int significantDigits(const QString &text)
     return digits.size() - start;
 }
 
+/* Одна часть сообщения схемы с очередным номером пакета: части можно перемежать с данными. */
+Bytes schemaPart(Sender &dev, const size_t part)
+{
+    const QByteArray name = testschema::deviceName(dev.source).toUtf8();
+    Bytes message(Sender::kMaxMessage);
+
+    message.resize(udiag::build_schema_message(message.data(), message.size(), testschema::SCHEMA,
+                                               {dev.source, dev.seq++, dev.timeUs}, name.constData(), part));
+
+    return message;
+}
+
 } // namespace
 class TestIngest : public QObject
 {
@@ -278,7 +290,7 @@ class TestIngest : public QObject
 private slots:
     void initTestCase() { registerDatagramTypes(); }
 
-    void dataWithoutSchemaIsCounted()
+    void dataWithoutSchemaIsHeld()
     {
         Registry registry;
         Ingest ingest(&registry);
@@ -286,38 +298,45 @@ private slots:
 
         dev.sendChannel(1, 1, 5);
 
-        /* Имя устройства приходит со схемой: до неё устройства в реестре нет, сообщения только считаются. */
+        /* Имя устройства приходит со схемой: до неё устройства в реестре нет, сообщения ждут. */
         QCOMPARE(registry.deviceCount(), 0);
         QCOMPARE(registry.signalCount(), 0);
-        QCOMPARE(ingest.totals().noSchema, quint64(1));
+        QCOMPARE(ingest.totals().held, quint64(1));
+        QCOMPARE(ingest.totals().noSchema, quint64(0));
 
-        /* Схема приходит частями; пока она не собрана, сообщения тоже считаются. */
+        /* Схема приходит частями; пока она не собрана, части тоже ждут. */
         const size_t parts = dev.schemaParts();
 
         QVERIFY(parts > 1);
         dev.advance(10);
         dev.sendSchema();
 
-        QCOMPARE(ingest.totals().noSchema, quint64(parts));
+        /* Схема собрана: всё придержанное разобрано, ничего не потеряно. */
+        QCOMPARE(ingest.totals().held, quint64(0));
+        QCOMPARE(ingest.totals().noSchema, quint64(0));
         QCOMPARE(registry.deviceCount(), 1);
         QCOMPARE(registry.device(0).name, QStringLiteral("2A"));
         QCOMPARE(registry.signalCount(), testschema::kSignalCount);
         QVERIFY(registry.device(0).stats.hasSchema);
+        QCOMPARE(registry.device(0).stats.undecoded, quint64(0));
+        QCOMPARE(registry.device(0).stats.packets, quint64(1 + parts));
+        QCOMPARE(signalAt(registry, QStringLiteral("2A/CH/STATE"))->series.size(), 1);
 
-        /* Данные, пришедшие до схемы, переходят в счётчик устройства. */
-        QCOMPARE(registry.device(0).stats.undecoded, quint64(1));
-
-        /* С появлением устройства noSchema больше не растёт. */
+        /* С появлением устройства сообщения больше не придерживаются. */
         dev.advance(10);
-        dev.sendChannel(1, 1, 5);
-        QCOMPARE(ingest.totals().noSchema, quint64(parts));
-        QCOMPARE(registry.device(0).stats.undecoded, quint64(1));
+        dev.sendChannel(2, 1, 5);
+        QCOMPARE(ingest.totals().held, quint64(0));
+        QCOMPARE(ingest.totals().noSchema, quint64(0));
+        QCOMPARE(registry.device(0).stats.undecoded, quint64(0));
+        QCOMPARE(signalAt(registry, QStringLiteral("2A/CH/STATE"))->series.size(), 2);
 
-        /* Данные по схеме, которой устройство не объявляло, остаются неразобранными. */
+        /* Данные по схеме, которой устройство не объявляло, ждут её и не разбираются. */
         dev.advance(10);
         dev.sendAltData(1, 5);
-        QCOMPARE(registry.device(0).stats.undecoded, quint64(2));
-        QCOMPARE(ingest.totals().noSchema, quint64(parts));
+        QCOMPARE(ingest.totals().held, quint64(1));
+        QCOMPARE(ingest.totals().noSchema, quint64(0));
+        QCOMPARE(registry.device(0).stats.undecoded, quint64(0));
+        QCOMPARE(signalAt(registry, QStringLiteral("2A/CH/STATE"))->series.size(), 2);
     }
     void schemaCreatesSignals()
     {
@@ -688,12 +707,13 @@ private slots:
 
         /* Между захватами устройство перепрошили: схема другая (поле ADC стало VOLT). */
         dev.advance(10);
-        dev.sendAltData(2, 9);
+        dev.sendAltData(1, 8);
 
         /* Сигналы прежней схемы не заведены: сообщение ждёт новую схему. */
         QCOMPARE(registry.deviceCount(), 0);
         QCOMPARE(registry.signalCount(), 0);
-        QCOMPARE(ingest.totals().noSchema, quint64(1));
+        QCOMPARE(ingest.totals().held, quint64(1));
+        QCOMPARE(ingest.totals().noSchema, quint64(0));
 
         dev.advance(10);
 
@@ -709,8 +729,11 @@ private slots:
         QCOMPARE(registry.findSignal(QStringLiteral("2A/CH/ADC")), -1);
         QCOMPARE(signalAt(registry, QStringLiteral("2A/CH/VOLT"))->series.lastValue(), qint64(9));
 
-        /* Данные, пришедшие до новой схемы, перешли в счётчик устройства. */
-        QCOMPARE(registry.device(0).stats.undecoded, quint64(1));
+        /* Данные, пришедшие до новой схемы, разобраны по ней: в истории оба значения. */
+        QCOMPARE(signalAt(registry, QStringLiteral("2A/CH/VOLT"))->series.size(), 2);
+        QCOMPARE(ingest.totals().held, quint64(0));
+        QCOMPARE(ingest.totals().noSchema, quint64(0));
+        QCOMPARE(registry.device(0).stats.undecoded, quint64(0));
     }
     void repeatedBatchIsDropped()
     {
@@ -761,18 +784,23 @@ private slots:
         ingest.reset(false);
 
         dev.advance(10);
-        dev.sendChannel(2, 0, 0);
+        dev.sendChannel(1, 0, 0);
 
         QCOMPARE(registry.deviceCount(), 0);
         QCOMPARE(registry.signalCount(), 0);
-        QCOMPARE(ingest.totals().noSchema, quint64(1));
+        QCOMPARE(ingest.totals().held, quint64(1));
+        QCOMPARE(ingest.totals().noSchema, quint64(0));
 
         dev.advance(10);
         dev.sendSchema();
         dev.sendChannel(2, 0, 0);
         QCOMPARE(registry.deviceCount(), 1);
         QCOMPARE(registry.signalCount(), testschema::kSignalCount);
-        QCOMPARE(registry.device(0).stats.undecoded, quint64(1));
+        QCOMPARE(registry.device(0).stats.undecoded, quint64(0));
+        QCOMPARE(ingest.totals().held, quint64(0));
+
+        /* Данные, пришедшие после сброса до схемы, разобраны вместе с новыми. */
+        QCOMPARE(signalAt(registry, QStringLiteral("2A/CH/STATE"))->series.size(), 2);
     }
 
     void floatSignals()
@@ -1351,20 +1379,24 @@ private slots:
         QCOMPARE(ingest.totals().badSchema, quint64(1));
         QCOMPARE(registry.deviceCount(), 0);
         QCOMPARE(registry.signalCount(), 0);
-        QCOMPARE(ingest.totals().noSchema, quint64(messages.size()));
+        QCOMPARE(ingest.totals().held, quint64(messages.size()));
+        QCOMPARE(ingest.totals().noSchema, quint64(0));
 
-        /* Данные по такой схеме остаются неразобранными. */
+        /* Данные по такой схеме не разобрать, они ждут целую. */
         dev.advance(10);
         dev.sendChannel(1, 1, 5);
         QCOMPARE(registry.deviceCount(), 0);
         QCOMPARE(ingest.totals().badSchema, quint64(1));
+        QCOMPARE(ingest.totals().held, quint64(messages.size() + 1));
 
-        /* Целая схема потом принимается, счётчик не растёт. */
+        /* Целая схема потом принимается, счётчик не растёт; ожидавшее разобрано. */
         dev.advance(10);
         dev.sendSchema();
         QCOMPARE(registry.deviceCount(), 1);
         QCOMPARE(registry.signalCount(), testschema::kSignalCount);
         QCOMPARE(ingest.totals().badSchema, quint64(1));
+        QCOMPARE(ingest.totals().held, quint64(0));
+        QCOMPARE(signalAt(registry, QStringLiteral("2A/CH/STATE"))->series.size(), 1);
     }
 
     void schemaWithDuplicateRecordNamesIsCounted()
@@ -1677,7 +1709,8 @@ private slots:
         /* Потоков хватает на первые kLimit источников; остальные не принимаются. */
         QCOMPARE(ingest.totals().datagrams, quint64(kSources));
         QCOMPARE(ingest.totals().binary, quint64(kSources));
-        QCOMPARE(ingest.totals().noSchema, quint64(kLimit));
+        QCOMPARE(ingest.totals().held, quint64(kLimit));
+        QCOMPARE(ingest.totals().noSchema, quint64(0));
         QCOMPARE(ingest.totals().bad, quint64(kSources - kLimit));
         QCOMPARE(registry.deviceCount(), 0);
 
@@ -1716,6 +1749,495 @@ private slots:
         ingest.reset(false);
         fresh.sendSchema();
         QCOMPARE(registry.deviceCount(), 1);
+    }
+
+    /* ---------- сообщения, пришедшие до схемы ---------- */
+
+    void dataBeforeSchemaAppearsInHistory()
+    {
+        Registry registry;
+        Ingest ingest(&registry);
+        Sender dev(ingest);
+        const TimeUs start = dev.pc;
+        const uint64_t startDev = dev.timeUs;
+
+        /* Три сообщения до схемы: ждут, ничего не теряется. */
+        for (int i = 0; i < 3; i++) {
+            dev.sendChannel(static_cast<uint64_t>(i + 1), 1, 10 * (i + 1));
+            QCOMPARE(ingest.totals().held, quint64(i + 1));
+            dev.advance(10);
+        }
+
+        QCOMPARE(registry.deviceCount(), 0);
+        QCOMPARE(ingest.totals().noSchema, quint64(0));
+
+        dev.sendSchema();
+
+        QCOMPARE(ingest.totals().held, quint64(0));
+        QCOMPARE(ingest.totals().noSchema, quint64(0));
+        QCOMPARE(registry.deviceCount(), 1);
+
+        /* История с самого начала: значения, время приёма и время устройства - исходные, порядок прихода. */
+        const SignalSeries &state = signalAt(registry, QStringLiteral("2A/CH/STATE"))->series;
+        const SignalSeries &adc = signalAt(registry, QStringLiteral("2A/CH/ADC"))->series;
+
+        QCOMPARE(state.size(), 3);
+        QCOMPARE(adc.size(), 3);
+
+        for (int i = 0; i < 3; i++) {
+            QCOMPARE(state.valueAt(i), qint64(i + 1));
+            QCOMPARE(adc.valueAt(i), qint64(10 * (i + 1)));
+            QCOMPARE(state.pcAt(i), start + TimeUs(i) * 10 * kMs);
+            QCOMPARE(state.devAt(i), TimeUs(startDev) + TimeUs(i) * 10 * kMs);
+        }
+
+        /* Придержанные сообщения считаются в пакетах устройства, как и обычные. */
+        const DeviceStats &stats = registry.device(0).stats;
+
+        QCOMPARE(stats.packets, quint64(3 + dev.schemaParts()));
+        QCOMPARE(stats.undecoded, quint64(0));
+        QCOMPARE(stats.lostPackets, quint64(0));
+        QCOMPARE(stats.duplicates, quint64(0));
+        QCOMPARE(registry.device(0).clock.restarts(), 0u);
+
+        /* Дальше поток идёт как обычно, с продолжением истории. */
+        dev.sendChannel(5, 1, 50);
+        QCOMPARE(state.size(), 4);
+        QCOMPARE(state.lastValue(), qint64(5));
+    }
+
+    void schemaPartsInterleavedWithDataLoseNothing()
+    {
+        Registry registry;
+        Ingest ingest(&registry);
+        Sender dev(ingest);
+        const size_t parts = dev.schemaParts();
+
+        QVERIFY(parts > 2);
+
+        /* Часть схемы, сообщение данных, часть, сообщение данных...: пакеты идут подряд, номера без дыр. */
+        int sent = 0;
+
+        for (size_t part = 0; part < parts; part++) {
+            dev.deliver(schemaPart(dev, part));
+            dev.advance(5);
+            dev.sendChannel(static_cast<uint64_t>(sent % 3), 1, sent);
+            sent++;
+            dev.advance(5);
+        }
+
+        QCOMPARE(registry.deviceCount(), 1);
+        QCOMPARE(ingest.totals().held, quint64(0));
+        QCOMPARE(ingest.totals().noSchema, quint64(0));
+
+        const DeviceStats &stats = registry.device(0).stats;
+
+        QCOMPARE(stats.lostPackets, quint64(0));
+        QCOMPARE(stats.duplicates, quint64(0));
+        QCOMPARE(stats.undecoded, quint64(0));
+        QCOMPARE(stats.packets, quint64(2 * parts));
+
+        /* ADC меняется каждый раз: в истории все сообщения данных, включая пришедшие до сборки схемы. */
+        const SignalSeries &adc = signalAt(registry, QStringLiteral("2A/CH/ADC"))->series;
+
+        QCOMPARE(adc.size(), sent);
+
+        for (int i = 0; i < sent; i++) {
+            QCOMPARE(adc.valueAt(i), qint64(i));
+        }
+    }
+
+    void lossInsideHeldIsCounted()
+    {
+        Registry registry;
+        Ingest ingest(&registry);
+        Sender dev(ingest);
+
+        dev.sendChannel(1, 1, 1);
+        dev.advance(10);
+        dev.sendChannel(2, 1, 2);
+        dev.advance(10);
+        dev.seq++; // одно сообщение не дошло
+        dev.sendChannel(3, 1, 3);
+        dev.advance(10);
+        dev.sendSchema();
+
+        QCOMPARE(ingest.totals().held, quint64(0));
+        QCOMPARE(registry.device(0).stats.lostPackets, quint64(1));
+        QCOMPARE(registry.device(0).stats.duplicates, quint64(0));
+        QCOMPARE(registry.device(0).stats.packets, quint64(3 + dev.schemaParts()));
+        QCOMPARE(signalAt(registry, QStringLiteral("2A/CH/STATE"))->series.size(), 3);
+    }
+
+    void restartInsideHeldStartsNewEpoch()
+    {
+        Registry registry;
+        Ingest ingest(&registry);
+        Sender dev(ingest);
+        QSignalSpy restarted(&registry, &Registry::deviceRestarted);
+
+        for (int i = 0; i < 3; i++) {
+            dev.sendChannel(1, 0, 0);
+            dev.advance(10);
+        }
+
+        /* Перезапуск устройства до схемы: время и номера пакетов с нуля, значение прежнее. */
+        dev.pc += 700 * kMs;
+        dev.timeUs = 0;
+        dev.seq = 0;
+        dev.sendChannel(1, 0, 0);
+        dev.advance(10);
+        dev.sendChannel(1, 0, 0);
+        dev.advance(10);
+        QCOMPARE(restarted.count(), 0); // устройства ещё нет
+
+        dev.sendSchema();
+
+        QCOMPARE(ingest.totals().held, quint64(0));
+        QCOMPARE(restarted.count(), 1);
+        QCOMPARE(registry.device(0).clock.restarts(), 1u);
+        QCOMPARE(registry.device(0).stats.lostPackets, quint64(0));
+
+        /* Как при обычном приёме: после разрыва отсчёт пишется заново, хотя значение то же. */
+        const SignalSeries &state = signalAt(registry, QStringLiteral("2A/CH/STATE"))->series;
+
+        QCOMPARE(state.size(), 2);
+        QCOMPARE(state.devAt(1), TimeUs(0));
+
+        const DeviceClock &clock = registry.device(0).clock;
+
+        QCOMPARE(clock.toAxis(state.pcAt(1), state.devAt(1)), state.pcAt(1));
+    }
+
+    void firmwareChangeHoldsDataUntilNewSchema()
+    {
+        Registry registry;
+        Ingest ingest(&registry);
+        Sender dev(ingest);
+
+        dev.sendSchema();
+        dev.advance(10);
+        dev.sendChannel(1, 1, 5);
+
+        const quint64 packets = registry.device(0).stats.packets;
+        const SignalSeries &state = signalAt(registry, QStringLiteral("2A/CH/STATE"))->series;
+
+        /* Прошивка сменилась, новая схема ещё не пришла: данные ждут, но пакеты и часы учтены сразу. */
+        dev.advance(10);
+        dev.sendAltData(2, 20);
+        dev.advance(10);
+        dev.sendAltData(3, 30);
+
+        QCOMPARE(ingest.totals().held, quint64(2));
+        QCOMPARE(ingest.totals().noSchema, quint64(0));
+        QCOMPARE(registry.device(0).stats.packets, packets + 2);
+        QCOMPARE(registry.device(0).stats.undecoded, quint64(0));
+        QCOMPARE(registry.device(0).clock.lastPc(), dev.pc);
+        QCOMPARE(state.size(), 1);
+
+        dev.advance(10);
+
+        for (const Bytes &m : schemaMessagesOf(alt::SCHEMA, "2A", dev.source, dev.seq, dev.timeUs)) {
+            dev.deliver(m);
+        }
+
+        const quint64 altParts = udiag::schema_parts(alt::SCHEMA, "2A", Sender::kMaxMessage);
+
+        /* Имя прежнее: придержанное разобрано по новой схеме, в пакеты второй раз не попало. */
+        QCOMPARE(registry.deviceCount(), 1);
+        QCOMPARE(ingest.totals().held, quint64(0));
+        QCOMPARE(ingest.totals().noSchema, quint64(0));
+        QCOMPARE(registry.device(0).stats.packets, packets + 2 + altParts);
+        QCOMPARE(registry.device(0).stats.undecoded, quint64(0));
+        QCOMPARE(registry.device(0).stats.lostPackets, quint64(0));
+
+        const SignalSeries &volt = signalAt(registry, QStringLiteral("2A/CH/VOLT"))->series;
+
+        QCOMPARE(volt.size(), 2);
+        QCOMPARE(volt.valueAt(0), qint64(20));
+        QCOMPARE(volt.valueAt(1), qint64(30));
+    }
+
+    void heldOverflowDropsOldest()
+    {
+        Registry registry;
+        Ingest ingest(&registry);
+        Sender dev(ingest);
+
+        /* Сообщения LOG с длинной строкой: байты набираются за несколько тысяч сообщений. */
+        const std::string text(1300, 'x');
+        constexpr qint64 kMaxStream = 4 * 1024 * 1024; // Ingest::kMaxHeldStream
+        constexpr qint64 kOverhead = 64;               // Ingest::kHeldOverhead
+        constexpr int kCount = 3500;
+
+        const auto logMessage = [&](const int level) {
+            testschema::DataMessage m(dev.source, dev.seq++, dev.timeUs);
+
+            m.w.begin(testschema::R_LOG);
+            m.w.set_int(testschema::F_LEVEL, level);
+            m.w.set_string(testschema::F_TEXT, text.c_str());
+            m.w.end();
+
+            return m.bytes();
+        };
+
+        const qint64 cost = static_cast<qint64>(logMessage(10).size()) + kOverhead;
+        const qint64 fits = kMaxStream / cost;
+
+        QVERIFY(fits < kCount);
+        dev.seq = 0;
+
+        /* Самое старое сообщение - с уровнем -1 (fatal), самое свежее - с уровнем 20. */
+        for (int i = 0; i < kCount; i++) {
+            const int level = (i == 0) ? -1 : (i == kCount - 1 ? 20 : 10);
+
+            dev.deliver(logMessage(level));
+            dev.advance(1);
+        }
+
+        QCOMPARE(registry.deviceCount(), 0);
+        QCOMPARE(ingest.totals().held, quint64(fits));
+        QCOMPARE(ingest.totals().noSchema, quint64(kCount - fits));
+
+        dev.sendSchema();
+
+        const quint64 lost = ingest.totals().noSchema;
+
+        QVERIFY(lost >= quint64(kCount - fits));
+        QCOMPARE(ingest.totals().held, quint64(0));
+
+        /* Потерянные данные - неразобранные данные устройства. */
+        QCOMPARE(registry.device(0).stats.undecoded, lost);
+
+        /* Остались свежие: уровень 20 есть, самого старого (-1) нет. */
+        const SignalSeries &level = signalAt(registry, QStringLiteral("2A/LOG/LEVEL"))->series;
+
+        QVERIFY(level.size() > 0);
+        QCOMPARE(level.lastValue(), qint64(20));
+
+        for (int i = 0; i < level.size(); i++) {
+            QVERIFY(level.valueAt(i) != -1);
+        }
+
+        QCOMPARE(registry.device(0).stats.packets + lost, quint64(kCount) + dev.schemaParts());
+    }
+
+    void resetDropsHeldMessages()
+    {
+        for (const bool keepSchemas : {true, false}) {
+            Registry registry;
+            Ingest ingest(&registry);
+            Sender dev(ingest);
+
+            dev.sendChannel(1, 1, 5);
+            dev.advance(10);
+            dev.sendChannel(2, 1, 6);
+            QCOMPARE(ingest.totals().held, quint64(2));
+
+            registry.reset();
+            ingest.reset(keepSchemas);
+            QCOMPARE(ingest.totals().held, quint64(0));
+            QCOMPARE(ingest.totals().noSchema, quint64(0));
+
+            /* Схема после сброса: придержанного больше нет, история пуста. */
+            dev.advance(10);
+            dev.sendSchema();
+            QCOMPARE(registry.deviceCount(), 1);
+            QCOMPARE(ingest.totals().held, quint64(0));
+            QCOMPARE(ingest.totals().noSchema, quint64(0));
+            QCOMPARE(registry.device(0).stats.packets, quint64(dev.schemaParts()));
+            QCOMPARE(signalAt(registry, QStringLiteral("2A/CH/STATE"))->series.size(), 0);
+        }
+    }
+
+    void repeatedMessageIsNotHeldTwice()
+    {
+        Registry registry;
+        Ingest ingest(&registry);
+        Sender dev(ingest);
+        const Bytes packet = dev.channelMessage(1, 1, 5);
+
+        dev.deliver(packet);
+        dev.deliver(packet); // тот же пакет вторым путём
+        QCOMPARE(ingest.totals().held, quint64(1));
+
+        dev.advance(10);
+        dev.sendSchema();
+        QCOMPARE(ingest.totals().held, quint64(0));
+        QCOMPARE(signalAt(registry, QStringLiteral("2A/CH/STATE"))->series.size(), 1);
+        QCOMPARE(registry.device(0).stats.packets, quint64(1 + dev.schemaParts()));
+    }
+
+    /* ---------- известные схемы ---------- */
+
+    void knownSchemasAreEmptyWithoutSchemas()
+    {
+        Registry registry;
+        Ingest ingest(&registry);
+        Sender dev(ingest);
+
+        QVERIFY(ingest.knownSchemas().isEmpty());
+
+        /* Данные и недособранная схема - ещё не схема. */
+        dev.sendChannel(1, 1, 5);
+        dev.deliver(schemaPart(dev, 0));
+        QVERIFY(ingest.knownSchemas().isEmpty());
+
+        for (size_t part = 1; part < dev.schemaParts(); part++) {
+            dev.deliver(schemaPart(dev, part));
+        }
+
+        QVERIFY(!ingest.knownSchemas().isEmpty());
+        registry.reset();
+        ingest.reset(false);
+        QVERIFY(ingest.knownSchemas().isEmpty());
+    }
+
+    void knownSchemasRestoreDeviceInNewIngest()
+    {
+        /* Схема исходно шла частями по 64 байта (testschema) и по 40 (Sender). */
+        for (const size_t maxMessage : {size_t(64), size_t(40)}) {
+            Registry source;
+            Ingest sourceIngest(&source);
+            Sender dev(sourceIngest);
+
+            for (const Bytes &m : testschema::schemaMessages(dev.source, dev.seq, dev.timeUs, maxMessage)) {
+                dev.deliver(m);
+            }
+
+            QVERIFY(udiag::schema_parts(testschema::SCHEMA, "2A", maxMessage) > 1);
+            QCOMPARE(source.deviceCount(), 1);
+
+            const QVector<Datagram> known = sourceIngest.knownSchemas();
+
+            QVERIFY(!known.isEmpty());
+
+            for (const Datagram &d : known) {
+                QVERIFY(isKnownSchema(d));
+                QCOMPARE(d.source, knownSchemaSource());
+                QCOMPARE(d.source, QStringLiteral("<schema>"));
+                QCOMPARE(d.srcIp, dev.srcIp);
+            }
+
+            /* Новый конвейер: схемы изучены, но устройства нет, и счётчики не тронуты. */
+            Registry registry;
+            Ingest ingest(&registry);
+
+            ingest.onDatagrams(known);
+
+            QCOMPARE(registry.deviceCount(), 0);
+            QCOMPARE(registry.signalCount(), 0);
+            QCOMPARE(ingest.totals().datagrams, quint64(0));
+            QCOMPARE(ingest.totals().binary, quint64(0));
+            QCOMPARE(ingest.totals().held, quint64(0));
+            QCOMPARE(ingest.totals().noSchema, quint64(0));
+            QCOMPARE(ingest.totals().badSchema, quint64(0));
+
+            /* Схемы можно отдать дальше. */
+            QCOMPARE(ingest.knownSchemas().size(), known.size());
+
+            /* Первое же сообщение данных заводит устройство под прежним именем и разбирается. */
+            Sender same(ingest);
+
+            same.seq = 100;
+            same.advance(10);
+            same.sendChannel(2, 1, -3);
+
+            QCOMPARE(registry.deviceCount(), 1);
+            QCOMPARE(registry.device(0).name, QStringLiteral("2A"));
+            QCOMPARE(registry.signalCount(), testschema::kSignalCount);
+            QCOMPARE(ingest.totals().datagrams, quint64(1));
+            QCOMPARE(ingest.totals().held, quint64(0));
+            QCOMPARE(registry.device(0).stats.undecoded, quint64(0));
+            QCOMPARE(registry.device(0).stats.packets, quint64(1));
+            QCOMPARE(registry.device(0).stats.lostPackets, quint64(0));
+            QCOMPARE(signalAt(registry, QStringLiteral("2A/CH/STATE"))->series.lastValue(), qint64(2));
+            QCOMPARE(signalAt(registry, QStringLiteral("2A/CH/ADC"))->series.lastValue(), qint64(-3));
+        }
+    }
+
+    void knownSchemasCoverEveryStream()
+    {
+        Registry source;
+        Ingest sourceIngest(&source);
+        Sender first(sourceIngest);
+        Sender second(sourceIngest);
+
+        second.source = 7;
+        first.sendSchema();
+        second.sendSchema();
+
+        const QVector<Datagram> known = sourceIngest.knownSchemas();
+
+        QVERIFY(known.size() >= 2);
+
+        Registry registry;
+        Ingest ingest(&registry);
+
+        ingest.onDatagrams(known);
+
+        Sender a(ingest);
+        Sender b(ingest);
+
+        b.source = 7;
+        a.sendChannel(1, 1, 1);
+        b.sendChannel(2, 1, 2);
+
+        QCOMPARE(registry.deviceCount(), 2);
+        QVERIFY(signalAt(registry, QStringLiteral("2A/CH/STATE")) != nullptr);
+        QVERIFY(signalAt(registry, QStringLiteral("7A/CH/STATE")) != nullptr);
+    }
+
+    void knownSchemaDoesNotTouchExistingDevice()
+    {
+        Registry registry;
+        Ingest ingest(&registry);
+        Sender dev(ingest);
+
+        dev.sendSchema();
+        dev.advance(10);
+        dev.sendChannel(1, 1, 5);
+
+        const QVector<Datagram> own = ingest.knownSchemas();
+
+        /* Схема другой прошивки того же потока, как её отдал бы другой конвейер. */
+        Registry otherRegistry;
+        Ingest other(&otherRegistry);
+        Sender otherDev(other);
+
+        announce(otherDev, alt::SCHEMA, "2A");
+
+        const QVector<Datagram> foreign = other.knownSchemas();
+
+        QVERIFY(!own.isEmpty());
+        QVERIFY(!foreign.isEmpty());
+
+        const Ingest::Totals before = ingest.totals();
+        const DeviceStats stats = registry.device(0).stats;
+        const quint32 hash = stats.schemaHash;
+
+        ingest.onDatagrams(own);
+        ingest.onDatagrams(foreign);
+
+        QCOMPARE(ingest.totals().datagrams, before.datagrams);
+        QCOMPARE(ingest.totals().binary, before.binary);
+        QCOMPARE(ingest.totals().held, before.held);
+        QCOMPARE(ingest.totals().noSchema, before.noSchema);
+        QCOMPARE(ingest.totals().badSchema, before.badSchema);
+        QCOMPARE(registry.deviceCount(), 1);
+        QCOMPARE(registry.signalCount(), testschema::kSignalCount);
+        QCOMPARE(registry.device(0).stats.schemaHash, hash);
+        QCOMPARE(registry.device(0).stats.packets, stats.packets);
+        QCOMPARE(registry.device(0).stats.lostPackets, stats.lostPackets);
+        QCOMPARE(registry.device(0).clock.restarts(), 0u);
+        QCOMPARE(registry.device(0).clock.lastPc(), dev.pc);
+
+        /* Поток продолжает разбираться по прежней схеме. */
+        dev.advance(10);
+        dev.sendChannel(2, 0, 7);
+        QCOMPARE(signalAt(registry, QStringLiteral("2A/CH/STATE"))->series.lastValue(), qint64(2));
+        QCOMPARE(signalAt(registry, QStringLiteral("2A/CH/ADC"))->series.lastValue(), qint64(7));
+        QCOMPARE(registry.device(0).stats.undecoded, quint64(0));
     }
 
     void registryResetAndClock()

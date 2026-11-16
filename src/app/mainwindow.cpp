@@ -823,8 +823,12 @@ void MainWindow::refresh()
         text += QStringLiteral(" · повреждённых: %1").arg(t.bad);
     }
 
+    if (t.held) {
+        text += QStringLiteral(" · ждут схему: %1").arg(t.held);
+    }
+
     if (t.noSchema) {
-        text += QStringLiteral(" · до прихода схемы: %1").arg(t.noSchema);
+        text += QStringLiteral(" · без схемы: %1").arg(t.noSchema);
     }
 
     if (t.badSchema) {

@@ -174,14 +174,32 @@ void Engine::io(F &&f)
  * Зовётся в потоке ввода-вывода. Начало захвата берётся здесь же: источники
  * ставят метки в этом потоке, поэтому всё прочитанное раньше получило метку
  * меньше начала, а всё прочитанное позже попадёт и в файл, и в разбор.
+ *
+ * known - схемы, известные до начала захвата: в файле они встают первыми, с
+ * временем его начала. Устройство может прислать схему нескоро, а без неё
+ * открытый потом файл не разобрался бы.
  */
-TimeUs Engine::startRecording()
+TimeUs Engine::startRecording(QVector<Datagram> known)
 {
     const TimeUs origin = monoNowUs();
 
     m_recorder->start(m_tempPath, origin);
 
+    if (!known.isEmpty()) {
+        for (Datagram &d : known) {
+            d.pcUs = origin;
+        }
+
+        m_recorder->write(known);
+    }
+
     return origin;
+}
+
+QVector<Datagram> Engine::knownSchemas() const
+{
+    /* Схемы из открытого файла новый захват не переживают, см. beginCapture. */
+    return (m_state != CaptureState::File) ? m_ingest.knownSchemas() : QVector<Datagram>();
 }
 
 void Engine::beginCapture(const TimeUs originMono)
@@ -225,6 +243,7 @@ void Engine::endCaptureIfIdle()
 void Engine::startUdp(const quint16 port)
 {
     const bool first = !sourcesActive();
+    const QVector<Datagram> known = first ? knownSchemas() : QVector<Datagram>();
     bool ok = false;
     TimeUs origin = 0;
 
@@ -233,7 +252,7 @@ void Engine::startUdp(const quint16 port)
         ok = m_udp->isListening();
 
         if (ok && first) {
-            origin = startRecording();
+            origin = startRecording(known);
         }
     });
 
@@ -262,6 +281,7 @@ void Engine::setHsrPort(const quint16 port)
 void Engine::openAdapter(const QString &id, const QString &description)
 {
     const bool first = !sourcesActive();
+    const QVector<Datagram> known = first ? knownSchemas() : QVector<Datagram>();
     bool ok = false;
     TimeUs origin = 0;
 
@@ -270,7 +290,7 @@ void Engine::openAdapter(const QString &id, const QString &description)
         ok = m_hsr->isOpen(id);
 
         if (ok && first) {
-            origin = startRecording();
+            origin = startRecording(known);
         }
     });
 
@@ -308,9 +328,10 @@ void Engine::stopSources()
 void Engine::clearCapture()
 {
     if (m_state == CaptureState::Running) {
+        const QVector<Datagram> known = knownSchemas();
         TimeUs origin = 0;
 
-        io([&] { origin = startRecording(); });
+        io([&] { origin = startRecording(known); });
         beginCapture(origin);
 
         return;

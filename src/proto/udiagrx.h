@@ -66,6 +66,9 @@ struct Schema {
     std::vector<FieldDesc> fields;
     std::vector<RecordDesc> records;
 
+    /* Тело схемы как пришло: по нему сообщения схемы можно собрать заново. Заполняет SchemaAssembler. */
+    std::vector<uint8_t> body;
+
     /* Запись по rec_id или nullptr. */
     const RecordDesc *record(uint8_t id) const;
 };

@@ -106,7 +106,10 @@ private:
     template <class F>
     void io(F &&f);
 
-    TimeUs startRecording();
+    TimeUs startRecording(QVector<Datagram> known);
+
+    /* Схемы, которые переживут начало нового захвата: их вписывают в начало его файла. */
+    QVector<Datagram> knownSchemas() const;
     void beginCapture(TimeUs originMono);
     void endCaptureIfIdle();
 

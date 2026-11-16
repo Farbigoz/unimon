@@ -244,15 +244,123 @@ private slots:
         QCOMPARE(registry->deviceCount(), 0);
         QVERIFY(engine.captureFile().isEmpty());
 
-        /* После файла схемы живых устройств забыты: новый захват ждёт схему. */
+        /* После файла схемы живых устройств забыты: новый захват ждёт схему, данные придерживает. */
         engine.startUdp(port);
         device.sendData(1, 1);
-        QTRY_VERIFY(engine.ingest()->totals().noSchema >= 1);
+        QTRY_VERIFY(engine.ingest()->totals().held >= 1);
+        QCOMPARE(engine.ingest()->totals().noSchema, quint64(0));
         QCOMPARE(registry->deviceCount(), 0);
         QCOMPARE(registry->signalCount(), 0);
         device.sendSchema();
         device.sendData(2, 1);
-        QTRY_COMPARE(snapshot(*registry, statePath).values, QVector<qint64>({2}));
+
+        /* Схема пришла: придержанное разобрано, история с первого значения. */
+        QTRY_COMPARE(snapshot(*registry, statePath).values, QVector<qint64>({1, 2}));
+        QCOMPARE(engine.ingest()->totals().held, quint64(0));
+    }
+
+    /* Захват, начатый при уже известной схеме, хранит её в начале файла: без новой рассылки он разбирается. */
+    void knownSchemaIsWrittenToNewCapture()
+    {
+        QTemporaryDir dir;
+
+        QVERIFY(dir.isValid());
+
+        Engine engine;
+        const quint16 port = freePort();
+        const QString statePath = QStringLiteral("3A/CH/STATE");
+        const QString adcPath = QStringLiteral("3A/CH/ADC");
+        QString error;
+
+        QVERIFY(port != 0);
+        engine.startUdp(port);
+
+        Device device(port);
+
+        device.sendSchema();
+        device.sendData(1, -5);
+        QTRY_COMPARE(snapshot(*engine.registry(), statePath).values, QVector<qint64>({1}));
+
+        /* Новый захват на ходу: схемы устройство больше не шлёт, только данные. */
+        engine.clearCapture();
+        QVERIFY(engine.captureState() == Engine::CaptureState::Running);
+        QCOMPARE(engine.registry()->deviceCount(), 0);
+
+        device.sendData(2, 40);
+        QTRY_COMPARE(snapshot(*engine.registry(), statePath).values, QVector<qint64>({2}));
+
+        const QString saved = dir.filePath(QStringLiteral("known.umrec"));
+
+        QVERIFY2(engine.saveCapture(saved, &error), qPrintable(error));
+
+        /* Сохранённое открывается и показывает устройство и данные с начала. */
+        Engine reader;
+
+        QVERIFY2(reader.openCapture(saved, &error), qPrintable(error));
+        QVERIFY(reader.captureState() == Engine::CaptureState::File);
+        QCOMPARE(reader.registry()->deviceCount(), 1);
+        QCOMPARE(reader.registry()->device(0).name, testschema::deviceName(device.source));
+        QCOMPARE(reader.registry()->signalCount(), testschema::kSignalCount);
+        QCOMPARE(snapshot(*reader.registry(), statePath).values, QVector<qint64>({2}));
+        QCOMPARE(snapshot(*reader.registry(), adcPath).values, QVector<qint64>({40}));
+        QCOMPARE(reader.ingest()->totals().held, quint64(0));
+        QCOMPARE(reader.ingest()->totals().noSchema, quint64(0));
+
+        /* Схемы в файле - не принятые датаграммы: в счёт пакетов они не идут. */
+        QCOMPARE(reader.ingest()->totals().datagrams, quint64(1));
+    }
+
+    /* Схемы из открытого файла к живым устройствам отношения не имеют: в новый захват они не пишутся. */
+    void schemasOfOpenedFileAreNotWrittenToNewCapture()
+    {
+        QTemporaryDir dir;
+
+        QVERIFY(dir.isValid());
+
+        const QString first = dir.filePath(QStringLiteral("first.umrec"));
+        const QString second = dir.filePath(QStringLiteral("second.umrec"));
+        QString error;
+        quint16 port = freePort();
+
+        QVERIFY(port != 0);
+
+        {
+            Engine producer;
+
+            producer.startUdp(port);
+
+            Device device(port);
+
+            device.sendSchema();
+            device.sendData(1, 1);
+            QTRY_COMPARE(snapshot(*producer.registry(), QStringLiteral("3A/CH/STATE")).values, QVector<qint64>({1}));
+            QVERIFY2(producer.saveCapture(first, &error), qPrintable(error));
+        }
+
+        Engine engine;
+
+        QVERIFY2(engine.openCapture(first, &error), qPrintable(error));
+        QCOMPARE(engine.registry()->deviceCount(), 1);
+
+        /* Захват начат после файла: данные есть, схемы в нём нет. */
+        port = freePort();
+        QVERIFY(port != 0);
+        engine.startUdp(port);
+        QVERIFY(engine.captureState() == Engine::CaptureState::Running);
+
+        Device device(port);
+
+        device.sendData(2, 2);
+        QTRY_VERIFY(engine.ingest()->totals().held >= 1);
+        QCOMPARE(engine.registry()->deviceCount(), 0);
+        QVERIFY2(engine.saveCapture(second, &error), qPrintable(error));
+
+        Engine reader;
+
+        QVERIFY2(reader.openCapture(second, &error), qPrintable(error));
+        QCOMPARE(reader.registry()->deviceCount(), 0);
+        QCOMPARE(reader.registry()->signalCount(), 0);
+        QVERIFY(reader.ingest()->totals().held >= 1);
     }
 
     void failedSourceDoesNotStartCapture()

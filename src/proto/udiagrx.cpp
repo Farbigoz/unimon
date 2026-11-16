@@ -583,6 +583,7 @@ bool SchemaAssembler::feed(const Header &header, const uint8_t *part, const size
         return false;
     }
 
+    out.body = std::move(body);
     deviceName = std::move(name);
 
     return true;

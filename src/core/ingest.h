@@ -8,7 +8,10 @@
  * своя привязка полей к сигналам реестра.
  *
  * Устройство появляется в реестре, когда собрана его схема: имя устройства
- * приходит вместе с ней. До этого сообщения потока только считаются.
+ * приходит вместе с ней. Сообщения, пришедшие раньше схемы, придерживаются (в
+ * пределах kMaxHeldStream и kMaxHeldTotal) и разбираются, когда схема собрана:
+ * устройство появляется сразу со всей историей. Схему устройство рассылает
+ * редко, и без этого начало захвата терялось бы.
  */
 
 #include "core/datagram.h"
@@ -18,6 +21,7 @@
 #include <QObject>
 
 #include <array>
+#include <deque>
 #include <map>
 
 namespace um {
@@ -32,7 +36,8 @@ public:
         quint64 binary = 0;
         quint64 unknown = 0;  // формат не опознан
         quint64 bad = 0;      // сигнатура есть, но сообщение разобрать не удалось
-        quint64 noSchema = 0; // сообщения потоков, схема которых ещё не пришла
+        quint64 held = 0;     // сообщения, которые сейчас ждут свою схему
+        quint64 noSchema = 0; // сообщения, оставшиеся без схемы: не разобраны и уже не будут
         quint64 badSchema = 0; // схемы, отвергнутые после сборки
     };
 
@@ -55,6 +60,13 @@ public:
      */
     void reset(bool keepSchemas);
 
+    /*
+     * Сообщения схем, известных сейчас, в виде датаграмм с источником
+     * knownSchemaSource(): их вписывают в начало файла захвата. Время приёма в
+     * них не заполнено.
+     */
+    QVector<Datagram> knownSchemas() const;
+
 public slots:
     void onDatagrams(const QVector<um::Datagram> &batch);
 
@@ -69,6 +81,14 @@ private:
         QVector<FieldBinding> fields;
     };
 
+    /* Сообщение, ждущее схему. */
+    struct Held {
+        QByteArray payload;
+        TimeUs pc = 0;
+        bool clocked = false;     // время и номер уже учтены устройством: осталось разобрать записи
+        DeviceClock::Stamp stamp; // для clocked
+    };
+
     struct Stream {
         int device = -1;
         bool hasSchema = false;
@@ -76,7 +96,9 @@ private:
         QString name; // имя устройства из сообщений схемы
         udiagrx::SchemaAssembler assembler;
         QHash<quint8, RecordBinding> records;
-        quint64 undecoded = 0; // данные, пришедшие до схемы: перейдут в счётчик устройства
+        quint64 undecoded = 0; // данные, не дождавшиеся схемы: перейдут в счётчик устройства
+        std::deque<Held> held;
+        qint64 heldBytes = 0;
 
         bool haveLast = false;
         quint16 lastSeq = 0;
@@ -92,6 +114,17 @@ private:
     };
 
     void handleMessage(const Datagram &d, TimeUs pc, const uint8_t *data, size_t size);
+    void handleKnownSchema(const Datagram &d);
+
+    /* Учитывает сообщение устройством потока: часы, перезапуск, потери. */
+    DeviceClock::Stamp account(Stream &stream, const udiagrx::Header &h, TimeUs pc);
+
+    void hold(Stream &stream, const QByteArray &payload, TimeUs pc, bool clocked, const DeviceClock::Stamp &stamp);
+    void dropOldestHeld(Stream &stream);
+    void forgetHeld(Stream &stream);
+
+    /* Разбирает придержанное по только что собранной схеме. sameDevice - устройство потока осталось прежним. */
+    void flushHeld(Stream &stream, bool sameDevice);
     void decodeData(Stream &stream, const udiagrx::Header &h, TimeUs pc, const DeviceClock::Stamp &stamp,
                     const uint8_t *body, size_t size);
 
@@ -101,10 +134,20 @@ private:
 
     static constexpr size_t kMaxStreams = 1024;
 
+    /*
+     * Сколько байт сообщений ждёт схему: на поток и всего. При переполнении
+     * поток теряет самые старые свои сообщения. Поток УТР - до 20 КБ/с, так что
+     * 4 МБ - это больше трёх минут.
+     */
+    static constexpr qint64 kMaxHeldStream = 4 * 1024 * 1024;
+    static constexpr qint64 kMaxHeldTotal = 64 * 1024 * 1024;
+    static constexpr qint64 kHeldOverhead = 64; // служебные расходы на одно сообщение
+
     Registry *m_registry;
     Totals m_totals;
     TimeUs m_origin = 0;
     std::map<quint64, Stream> m_streams;
+    qint64 m_heldBytes = 0;
     QHash<QString, quint64> m_nameOwner; // имя устройства в реестре -> ключ потока
 };
 

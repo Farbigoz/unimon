@@ -89,6 +89,7 @@ void Ingest::reset(const bool keepSchemas)
 {
     m_totals = Totals();
     m_nameOwner.clear();
+    m_heldBytes = 0;
 
     if (!keepSchemas) {
         m_streams.clear();
@@ -101,14 +102,57 @@ void Ingest::reset(const bool keepSchemas)
         stream.device = -1;
         stream.records.clear();
         stream.undecoded = 0;
+        stream.held.clear();
+        stream.heldBytes = 0;
         stream.haveLast = false;
         stream.forgetRecent();
     }
 }
 
+QVector<Datagram> Ingest::knownSchemas() const
+{
+    /* Потолок сообщения с запасом до предела датаграммы: частей выходит немного. */
+    constexpr size_t kMaxMessage = 8192;
+
+    QVector<Datagram> out;
+    QByteArray buffer(static_cast<int>(kMaxMessage), '\0');
+
+    for (const auto &item : m_streams) {
+        const Stream &stream = item.second;
+
+        if (!stream.hasSchema || stream.schema.body.empty()) {
+            continue;
+        }
+
+        const QByteArray name = stream.name.toUtf8();
+        const udiag::schema_t schema = {nullptr, stream.schema.body.data(), stream.schema.body.size(),
+                                        stream.schema.hash};
+        const udiag::header_t header = {static_cast<uint16_t>(item.first & 0xFFFF), 0, 0};
+        const size_t parts = udiag::schema_parts(schema, name.constData(), kMaxMessage);
+
+        for (size_t part = 0; part < parts; part++) {
+            const size_t size = udiag::build_schema_message(reinterpret_cast<uint8_t *>(buffer.data()), kMaxMessage,
+                                                            schema, header, name.constData(), part);
+            Datagram d;
+
+            d.source = knownSchemaSource();
+            d.srcIp = static_cast<quint32>(item.first >> 16);
+            d.payload = buffer.left(static_cast<int>(size));
+            out.append(d);
+        }
+    }
+
+    return out;
+}
+
 void Ingest::onDatagrams(const QVector<um::Datagram> &batch)
 {
     for (const Datagram &d : batch) {
+        if (isKnownSchema(d)) {
+            handleKnownSchema(d);
+            continue;
+        }
+
         const TimeUs pc = d.pcUs - m_origin;
 
         if (pc < 0) {
@@ -196,7 +240,13 @@ void Ingest::handleMessage(const Datagram &d, const TimeUs pc, const uint8_t *da
     }
 
     if (known && (stream.device < 0 || renamed)) {
+        const bool fresh = stream.device < 0;
+
         bind(stream, key, d, h);
+
+        if (fresh) {
+            flushHeld(stream, false);
+        }
     }
 
     if (!known && h.type == udiag::MSG_SCHEMA) {
@@ -204,25 +254,84 @@ void Ingest::handleMessage(const Datagram &d, const TimeUs pc, const uint8_t *da
         udiagrx::Schema schema;
 
         if (stream.assembler.feed(h, body, bodySize, schema, name)) {
+            const int previous = stream.device;
+
             stream.schema = std::move(schema);
             stream.name = toString(name);
             stream.hasSchema = true;
             bind(stream, key, d, h);
+
+            /* Всё, что ждало эту схему, встаёт в историю раньше самого сообщения схемы. */
+            flushHeld(stream, stream.device == previous);
+
+            if (!stream.seenRecently(messageKey)) {
+                stream.remember(messageKey);
+            }
         }
 
         m_totals.badSchema += stream.assembler.rejected() - rejected;
     }
 
+    /* Устройства ещё нет: сообщение ждёт схему целиком, вместе со своим временем приёма. */
     if (stream.device < 0) {
-        m_totals.noSchema++;
-
-        if (h.type == udiag::MSG_DATA) {
-            stream.undecoded++;
-        }
-
+        hold(stream, d.payload, pc, false, DeviceClock::Stamp());
         return;
     }
 
+    const DeviceClock::Stamp stamp = account(stream, h, pc);
+
+    if (h.type != udiag::MSG_DATA) {
+        return;
+    }
+
+    /*
+     * Устройство шлёт по другой схеме (перепрошито), а она ещё не пришла. Часы и
+     * потери уже учтены: ждать схему остаётся только разбору записей.
+     */
+    if (stream.schema.hash != h.schemaHash) {
+        hold(stream, d.payload, pc, true, stamp);
+        return;
+    }
+
+    decodeData(stream, h, pc, stamp, body, bodySize);
+}
+
+void Ingest::handleKnownSchema(const Datagram &d)
+{
+    const auto *data = reinterpret_cast<const uint8_t *>(d.payload.constData());
+    const auto size = static_cast<size_t>(d.payload.size());
+    udiagrx::Header h;
+
+    if (!udiagrx::isMessage(data, size) || !udiagrx::parseHeader(data, size, h) || h.type != udiag::MSG_SCHEMA) {
+        return;
+    }
+
+    const quint64 key = (quint64(d.srcIp) << 16) | h.source;
+
+    if (m_streams.size() >= kMaxStreams && m_streams.find(key) == m_streams.end()) {
+        return;
+    }
+
+    Stream &stream = m_streams[key];
+
+    /* Устройство потока уже заведено по принятым сообщениям: они новее. */
+    if (stream.device >= 0 || (stream.hasSchema && stream.schema.hash == h.schemaHash)) {
+        return;
+    }
+
+    udiagrx::Schema schema;
+    std::string name;
+
+    /* Устройство появится с первым принятым сообщением потока - как после reset(true). */
+    if (stream.assembler.feed(h, data + udiag::HEADER_SIZE, size - udiag::HEADER_SIZE, schema, name)) {
+        stream.schema = std::move(schema);
+        stream.name = toString(name);
+        stream.hasSchema = true;
+    }
+}
+
+DeviceClock::Stamp Ingest::account(Stream &stream, const udiagrx::Header &h, const TimeUs pc)
+{
     DeviceInfo &device = m_registry->device(stream.device);
     const DeviceClock::Stamp stamp = device.clock.feed(pc, static_cast<TimeUs>(h.timeUs));
 
@@ -231,7 +340,7 @@ void Ingest::handleMessage(const Datagram &d, const TimeUs pc, const uint8_t *da
     if (stamp.restarted) {
         stream.haveLast = false;
         stream.forgetRecent();
-        stream.remember(messageKey);
+        stream.remember((h.timeUs << 16) | h.seq);
         emit m_registry->deviceRestarted(stream.device);
     }
 
@@ -247,16 +356,94 @@ void Ingest::handleMessage(const Datagram &d, const TimeUs pc, const uint8_t *da
         stream.lastSeq = h.seq;
     }
 
-    if (h.type != udiag::MSG_DATA) {
-        return;
+    return stamp;
+}
+
+void Ingest::hold(Stream &stream, const QByteArray &payload, const TimeUs pc, const bool clocked,
+                  const DeviceClock::Stamp &stamp)
+{
+    const qint64 bytes = payload.size() + kHeldOverhead;
+
+    stream.held.push_back({payload, pc, clocked, stamp});
+    stream.heldBytes += bytes;
+    m_heldBytes += bytes;
+    m_totals.held++;
+
+    /* Места нет: поток теряет самые старые свои сообщения, свежая история ценнее. */
+    while (!stream.held.empty() && (stream.heldBytes > kMaxHeldStream || m_heldBytes > kMaxHeldTotal)) {
+        dropOldestHeld(stream);
+    }
+}
+
+void Ingest::forgetHeld(Stream &stream)
+{
+    const qint64 bytes = stream.held.front().payload.size() + kHeldOverhead;
+
+    stream.heldBytes -= bytes;
+    m_heldBytes -= bytes;
+    m_totals.held--;
+    stream.held.pop_front();
+}
+
+void Ingest::dropOldestHeld(Stream &stream)
+{
+    const Held &oldest = stream.held.front();
+    const bool data = static_cast<uint8_t>(oldest.payload.at(3)) == udiag::MSG_DATA;
+
+    m_totals.noSchema++;
+
+    if (data) {
+        if (stream.device >= 0) {
+            m_registry->device(stream.device).stats.undecoded++;
+        } else {
+            stream.undecoded++;
+        }
     }
 
-    if (stream.schema.hash != h.schemaHash) {
-        device.stats.undecoded++;
-        return;
-    }
+    forgetHeld(stream);
+}
 
-    decodeData(stream, h, pc, stamp, body, bodySize);
+void Ingest::flushHeld(Stream &stream, const bool sameDevice)
+{
+    while (!stream.held.empty()) {
+        const Held entry = stream.held.front();
+
+        forgetHeld(stream);
+
+        const auto *data = reinterpret_cast<const uint8_t *>(entry.payload.constData());
+        const auto size = static_cast<size_t>(entry.payload.size());
+        udiagrx::Header h;
+
+        if (!udiagrx::parseHeader(data, size, h)) {
+            continue;
+        }
+
+        DeviceClock::Stamp stamp = entry.stamp;
+
+        /* Учтённое другим устройством (поток сменил и схему, и имя) новому устройству ещё не знакомо. */
+        if (!entry.clocked || !sameDevice) {
+            const quint64 messageKey = (h.timeUs << 16) | h.seq;
+
+            stamp = account(stream, h, entry.pc);
+
+            if (!stream.seenRecently(messageKey)) {
+                stream.remember(messageKey);
+            }
+        }
+
+        if (h.type != udiag::MSG_DATA) {
+            continue;
+        }
+
+        /* Ждало другую схему и не дождалось: устройство успело сменить её ещё раз. */
+        if (stream.schema.hash != h.schemaHash) {
+            m_totals.noSchema++;
+            m_registry->device(stream.device).stats.undecoded++;
+            continue;
+        }
+
+        decodeData(stream, h, entry.pc, stamp, data + udiag::HEADER_SIZE, size - udiag::HEADER_SIZE);
+    }
 }
 
 void Ingest::decodeData(Stream &stream, const udiagrx::Header &h, const TimeUs pc, const DeviceClock::Stamp &stamp,

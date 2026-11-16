@@ -134,8 +134,12 @@ struct Module {
 class Simulator : public QObject
 {
 public:
-    Simulator(const QHostAddress &host, const quint16 port, const int modules, const int restartSeconds)
-        : m_host(host), m_port(port), m_restartUs(qint64(restartSeconds) * 1000000)
+    Simulator(const QHostAddress &host, const quint16 port, const int modules, const int restartSeconds,
+              const int schemaSeconds)
+        : m_host(host),
+          m_port(port),
+          m_restartUs(qint64(restartSeconds) * 1000000),
+          m_schemaUs(qint64(schemaSeconds) * 1000000)
     {
         for (int i = 0; i < modules; i++) {
             Module m;
@@ -220,7 +224,7 @@ private:
                 continue;
             }
 
-            if (now - m.lastSchemaUs >= 2000000) {
+            if (now - m.lastSchemaUs >= m_schemaUs) {
                 m.lastSchemaUs = now;
                 sendSchema(m, now);
             }
@@ -299,6 +303,7 @@ private:
     QHostAddress m_host;
     quint16 m_port;
     qint64 m_restartUs;
+    qint64 m_schemaUs;
     qint64 m_nextRestartUs = 0;
 
     std::vector<Module> m_modules;
@@ -325,19 +330,22 @@ int main(int argc, char *argv[])
                       QStringLiteral("count"), QStringLiteral("3")});
     parser.addOption({QStringLiteral("restart"), QStringLiteral("Restart module 1 every N seconds (0 - never)."),
                       QStringLiteral("seconds"), QStringLiteral("0")});
+    parser.addOption({QStringLiteral("schema-period"), QStringLiteral("Send the schema every N seconds."),
+                      QStringLiteral("seconds"), QStringLiteral("2")});
     parser.process(app);
 
     const QHostAddress host(parser.value(QStringLiteral("host")));
     const int port = parser.value(QStringLiteral("port")).toInt();
     const int modules = qBound(1, parser.value(QStringLiteral("modules")).toInt(), 200);
     const int restart = qMax(0, parser.value(QStringLiteral("restart")).toInt());
+    const int schemaPeriod = qBound(1, parser.value(QStringLiteral("schema-period")).toInt(), 3600);
 
     if (host.isNull() || port < 1 || port > 65535) {
         std::fprintf(stderr, "bad host or port\n");
         return 1;
     }
 
-    Simulator simulator(host, static_cast<quint16>(port), modules, restart);
+    Simulator simulator(host, static_cast<quint16>(port), modules, restart, schemaPeriod);
 
     std::printf("sending %d module(s) to %s:%d\n", modules, qPrintable(host.toString()), port);
     std::fflush(stdout);
