@@ -6,6 +6,14 @@
  * Модель держит собственную копию структуры реестра (только номера), потому
  * что о новом объекте реестр сообщает уже после его добавления, а представлению
  * вставку нужно объявлять заранее.
+ *
+ * Галочка есть у каждого узла колонки имени. У сигнала она значит "луч стоит
+ * на текущем графике"; у группы и устройства - сводка по сигналам под ними:
+ * все отмечены (Checked), часть (PartiallyChecked), ни одного (Unchecked).
+ * Сводка считается в data(), а не хранится как флаг ItemIsTristate: тот в Qt 6
+ * переименован, а щелчок по нему всё равно решаем сами ("не все -> отметить
+ * все, все -> снять все"). Чтобы data() не обходила поддерево на каждую
+ * отрисовку, на каждой группе и устройстве лежит счётчик отмеченных сигналов.
  */
 
 #include "core/registry.h"
@@ -46,7 +54,11 @@ public:
     QVariant headerData(int section, Qt::Orientation orientation, int role = Qt::DisplayRole) const override;
     Qt::ItemFlags flags(const QModelIndex &index) const override;
 
-    /* Галочка сигнала не меняет набор: модель лишь сообщает о щелчке (signalToggled). */
+    /*
+     * Галочка не меняет набор: модель лишь сообщает о щелчке (signalToggled).
+     * Щелчок по группе или устройству - то же по каждому сигналу под ними, у
+     * которого состояние действительно меняется, сверху вниз.
+     */
     bool setData(const QModelIndex &index, const QVariant &value, int role = Qt::EditRole) override;
 
     /* Перечитать значения: реестр о каждом отсчёте не сообщает. */
@@ -55,6 +67,12 @@ public:
     /* Пути сигналов, стоящих на текущем графике. Набор переживает сброс реестра. */
     void setCheckedPaths(const QSet<QString> &paths);
     const QSet<QString> &checkedPaths() const { return m_checked; }
+
+    /*
+     * Щелчок по узлу, у которого видна лишь часть сигналов (см. SignalFilterModel):
+     * испустить signalToggled(path, on) для тех из paths, чьё состояние отличается.
+     */
+    void toggleSignals(const QStringList &paths, bool on);
 
 signals:
     /* Пользователь щёлкнул по галочке; владелец сам ставит луч и зовёт setCheckedPaths. */
@@ -70,11 +88,14 @@ private:
     struct GroupNode {
         int id = -1;
         QVector<int> signalIds;
+        int checked = 0; // сколько из signalIds сейчас отмечено
     };
 
     struct DeviceNode {
         int id = -1;
         QVector<GroupNode> groups;
+        int signalCount = 0; // сигналов во всех группах
+        int checked = 0;     // из них отмечено
     };
 
     struct Position {
@@ -92,6 +113,9 @@ private:
     void onSignalAdded(int id);
     void onSignalChanged(int id);
     void onAboutToReset();
+
+    static Qt::CheckState summary(int checked, int total);
+    void emitCheckChanged(const QModelIndex &index);
 
     QVariant deviceData(const DeviceInfo &device, int column, int role) const;
     QVariant groupData(const GroupInfo &group, int column, int role) const;
@@ -115,6 +139,13 @@ public:
     void setQuery(const QString &query);
 
     /*
+     * При активном отборе галочка группы и устройства считается по видимым под
+     * ними сигналам, и щелчок действует только на них; без отбора - как в модели.
+     */
+    QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
+    bool setData(const QModelIndex &index, const QVariant &value, int role = Qt::EditRole) override;
+
+    /*
      * Пути сигналов для строк дерева: устройство и группа раскрываются в свои
      * сигналы, причём только в те, что проходят текущий отбор. Порядок - как в
      * дереве, без повторов.
@@ -130,6 +161,8 @@ protected:
 
 private:
     void collectPaths(const QModelIndex &index, QStringList &out, QSet<QString> &seen) const;
+    void countVisible(const QModelIndex &parent, int &total, int &checked) const;
+    void notifyNodeStates(const QModelIndex &parent);
 
     QStringList m_words;
 };

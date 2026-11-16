@@ -14,12 +14,15 @@
 #include "app/signaltreemodel.h"
 #include "app/waveformview.h"
 
+#include <QAction>
+#include <QCheckBox>
 #include <QDir>
 #include <QMimeData>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
-#include <QPushButton>
+#include <QTabBar>
+#include <QToolBar>
 #include <QSpinBox>
 #include <QStandardPaths>
 #include <QTabWidget>
@@ -30,15 +33,20 @@
 
 namespace {
 
-QPushButton *buttonByText(QWidget &root, const QString &text)
+QAction *startAction(QWidget &root)
 {
-    for (QPushButton *b : root.findChildren<QPushButton *>()) {
-        if (b->text() == text) {
-            return b;
-        }
-    }
+    return root.findChild<QAction *>(QStringLiteral("startAction"));
+}
 
-    return nullptr;
+QAction *stopAction(QWidget &root)
+{
+    return root.findChild<QAction *>(QStringLiteral("stopAction"));
+}
+
+/* Строка состояния приёма: на экране может быть обрезана, целиком - в подсказке. */
+QString sourcesStatus(QWidget &root)
+{
+    return root.findChild<QLabel *>(QStringLiteral("sourcesStatus"))->toolTip();
 }
 
 /* Свободный порт: занимаем сокетом на мгновение и отдаём. */
@@ -244,7 +252,8 @@ private slots:
 
         auto *tree = window.findChild<QTreeView *>(QStringLiteral("signalTree"));
         auto *port = window.findChild<QSpinBox *>(QStringLiteral("udpPort"));
-        QPushButton *listen = buttonByText(window, QStringLiteral("Слушать"));
+        QAction *start = startAction(window);
+        QAction *stop = stopAction(window);
         const QString statePath = QStringLiteral("2A/CH/STATE");
         const QString file = dir.filePath(QStringLiteral("saved.umrec"));
         const quint16 portNumber = freePort();
@@ -270,37 +279,39 @@ private slots:
         port->setValue(portNumber);
 
         /* Стирать нечего: вопроса нет. */
-        listen->click();
+        start->trigger();
         QVERIFY(engine->captureState() == um::Engine::CaptureState::Running);
         QCOMPARE(asked, 0);
         QVERIFY(receive(1));
 
-        listen->click();
+        stop->trigger();
         QVERIFY(engine->captureState() == um::Engine::CaptureState::Stopped);
 
-        /* Отказ: захват цел, источник не включён, кнопка отжата. */
-        listen->click();
+        /* Отказ: захват цел, приём не начат, "Старт" доступен. */
+        start->trigger();
         QCOMPARE(asked, 1);
         QVERIFY(engine->captureState() == um::Engine::CaptureState::Stopped);
-        QVERIFY(!listen->isChecked());
+        QVERIFY(!engine->sourcesActive());
+        QVERIFY(start->isEnabled() && !stop->isEnabled());
         QVERIFY(signalByPath(tree->model(), statePath).isValid());
 
         /* Сохранённый захват терять не жалко: вопроса нет. */
         QVERIFY(window.saveCaptureFile(file));
-        listen->click();
+        start->trigger();
         QCOMPARE(asked, 1);
         QVERIFY(engine->captureState() == um::Engine::CaptureState::Running);
         QVERIFY(receive(2));
 
-        listen->click();
+        stop->trigger();
         QVERIFY(engine->captureState() == um::Engine::CaptureState::Stopped);
 
         /* Согласие: новый захват начат. */
         answer = true;
-        listen->click();
+        start->trigger();
         QCOMPARE(asked, 2);
         QVERIFY(engine->captureState() == um::Engine::CaptureState::Running);
-        QVERIFY(listen->isChecked());
+        QVERIFY(engine->sourcesActive());
+        QVERIFY(!start->isEnabled() && stop->isEnabled());
         QVERIFY(receive(1));
 
         /* Открытие файла поверх идущего захвата - тот же вопрос. */
@@ -313,10 +324,10 @@ private slots:
         window.openFile(file);
         QCOMPARE(asked, 4);
         QVERIFY(engine->captureState() == um::Engine::CaptureState::File);
-        QTRY_VERIFY(!listen->isChecked());
+        QTRY_VERIFY(start->isEnabled() && !stop->isEnabled());
 
         /* Захват из файла лежит в файле: новый захват начинается без вопроса. */
-        listen->click();
+        start->trigger();
         QCOMPARE(asked, 4);
         QVERIFY(engine->captureState() == um::Engine::CaptureState::Running);
 
@@ -472,15 +483,15 @@ private slots:
         auto *port = window.findChild<QSpinBox *>(QStringLiteral("udpPort"));
         auto *tree = window.findChild<QTreeView *>(QStringLiteral("signalTree"));
         auto *query = window.findChild<QLineEdit *>(QStringLiteral("signalQuery"));
-        QPushButton *listen = buttonByText(window, QStringLiteral("Слушать"));
+        QAction *start = startAction(window);
 
-        QVERIFY(port && tree && query && listen);
+        QVERIFY(port && tree && query && start);
 
         const quint16 portNumber = freePort();
 
         QVERIFY(portNumber != 0);
         port->setValue(portNumber);
-        listen->click();
+        start->trigger();
 
         const QAbstractItemModel *model = tree->model();
         QUdpSocket socket;
@@ -618,6 +629,193 @@ private slots:
         QCOMPARE(model->rowCount(), 2);
     }
 
+    /* Старт без выбранных источников ничего не делает и говорит почему. */
+    void startWithoutSources()
+    {
+        um::MainWindow window;
+
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+        auto *udp = window.findChild<QCheckBox *>(QStringLiteral("udpEnabled"));
+        int asked = 0;
+
+        window.setEraseConfirm([&] {
+            asked++;
+
+            return true;
+        });
+
+        QVERIFY(udp->isChecked()); // по умолчанию сокет выбран
+        QCOMPARE(sourcesStatus(window), QStringLiteral("Приём остановлен"));
+
+        udp->setChecked(false);
+        startAction(window)->trigger();
+
+        QVERIFY(!window.engine()->sourcesActive());
+        QVERIFY(window.engine()->captureState() == um::Engine::CaptureState::Empty);
+        QVERIFY(startAction(window)->isEnabled());
+        QVERIFY(sourcesStatus(window).contains(QStringLiteral("Не выбран источник")));
+        QCOMPARE(asked, 0);
+
+        /* Выбор изменился - подсказка устарела. */
+        udp->setChecked(true);
+        QCOMPARE(sourcesStatus(window), QStringLiteral("Приём остановлен"));
+    }
+
+    /* Старт и стоп переключают доступность кнопок и выбора; строка состояния следует за приёмом. */
+    void startStopTogglesControls()
+    {
+        um::MainWindow window;
+
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+        auto *udp = window.findChild<QCheckBox *>(QStringLiteral("udpEnabled"));
+        auto *port = window.findChild<QSpinBox *>(QStringLiteral("udpPort"));
+        auto *list = window.findChild<QListWidget *>(QStringLiteral("hsrAdapters"));
+        auto *bar = window.findChild<QToolBar *>(QStringLiteral("captureToolBar"));
+        QAction *start = startAction(window);
+        QAction *stop = stopAction(window);
+        const quint16 portNumber = freePort();
+
+        QVERIFY(udp && port && list && bar && start && stop);
+        QVERIFY(bar->actions().contains(start) && bar->actions().contains(stop));
+
+        port->setValue(portNumber);
+
+        QVERIFY(start->isEnabled() && !stop->isEnabled());
+        QVERIFY(udp->isEnabled() && port->isEnabled() && list->isEnabled());
+
+        start->trigger();
+
+        QVERIFY(window.engine()->sourcesActive());
+        QVERIFY(!start->isEnabled() && stop->isEnabled());
+        QVERIFY(!udp->isEnabled() && !port->isEnabled() && !list->isEnabled());
+        QTRY_COMPARE(sourcesStatus(window), QStringLiteral("Приём: UDP %1").arg(portNumber));
+
+        /* Второй Старт на ходу ничего не меняет. */
+        start->trigger();
+        QVERIFY(window.engine()->sourcesActive());
+
+        stop->trigger();
+
+        QVERIFY(!window.engine()->sourcesActive());
+        QVERIFY(start->isEnabled() && !stop->isEnabled());
+        QVERIFY(udp->isEnabled() && port->isEnabled() && list->isEnabled());
+        QTRY_COMPARE(sourcesStatus(window), QStringLiteral("Приём остановлен"));
+
+        /* Приём остановился сам - открыт файл захвата: кнопки вернулись в исходное. */
+        QTemporaryDir dir;
+
+        QVERIFY(dir.isValid());
+        Module module(portNumber);
+
+        window.setEraseConfirm([] { return true; });
+        start->trigger();
+        QVERIFY(!start->isEnabled());
+        QTRY_VERIFY_WITH_TIMEOUT((module.burst(1), window.engine()->hasUnsavedCapture()), 5000);
+
+        const QString file = dir.filePath(QStringLiteral("a.umrec"));
+        QString error;
+
+        QVERIFY2(window.saveCaptureFile(file, &error), qPrintable(error));
+        window.openFile(file);
+        QVERIFY(window.engine()->captureState() == um::Engine::CaptureState::File);
+        QVERIFY(start->isEnabled() && !stop->isEnabled());
+        QVERIFY(udp->isEnabled());
+    }
+
+    /* Сохранить и очистить недоступны, пока захват пуст; у всех кнопок панели есть значок и подсказка. */
+    void captureActionsFollowCapture()
+    {
+        um::MainWindow window;
+
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+        auto *bar = window.findChild<QToolBar *>(QStringLiteral("captureToolBar"));
+        QAction *save = nullptr;
+        QAction *clear = nullptr;
+
+        for (QAction *a : bar->actions()) {
+            if (a->toolTip().startsWith(QStringLiteral("Сохранить захват"))) {
+                save = a;
+            } else if (a->toolTip().startsWith(QStringLiteral("Очистить захват"))) {
+                clear = a;
+            }
+
+            if (!a->isSeparator()) {
+                QVERIFY(!a->icon().isNull());
+                QVERIFY(a->toolTip().contains(QLatin1Char('\n')));
+            }
+        }
+
+        QVERIFY(save && clear);
+        QVERIFY(!save->isEnabled() && !clear->isEnabled());
+
+        window.findChild<QSpinBox *>(QStringLiteral("udpPort"))->setValue(freePort());
+        startAction(window)->trigger();
+        QVERIFY(save->isEnabled() && clear->isEnabled());
+
+        stopAction(window)->trigger();
+        window.engine()->clearCapture();
+        QVERIFY(!save->isEnabled() && !clear->isEnabled());
+    }
+
+    /* Порт занят: ошибка видна в строке состояния и приём не начат. */
+    void busyPortIsReported()
+    {
+        um::MainWindow window;
+
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+        QUdpSocket blocker;
+
+        QVERIFY(blocker.bind(QHostAddress(QHostAddress::Any), quint16(0), QAbstractSocket::DontShareAddress));
+
+        const quint16 busy = blocker.localPort();
+
+        window.findChild<QSpinBox *>(QStringLiteral("udpPort"))->setValue(busy);
+        startAction(window)->trigger();
+
+        QTRY_VERIFY(sourcesStatus(window).startsWith(QStringLiteral("UDP %1 не открыт: ").arg(busy)));
+        QVERIFY(!window.engine()->sourcesActive());
+        QVERIFY(startAction(window)->isEnabled());
+    }
+
+    /* Вкладка получает наименьший свободный номер. */
+    void plotTabNumbering()
+    {
+        um::MainWindow window;
+        auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("plotTabs"));
+
+        QCOMPARE(window.plotCount(), 1);
+        QCOMPARE(tabs->tabText(0), QStringLiteral("График 1"));
+
+        /* Закрыли единственную - появилась "График 1", а не "График 2". */
+        emit tabs->tabCloseRequested(0);
+        QCOMPARE(window.plotCount(), 1);
+        QCOMPARE(tabs->tabText(0), QStringLiteral("График 1"));
+
+        window.addPlotTab();
+        window.addPlotTab();
+        QCOMPARE(tabs->tabText(1), QStringLiteral("График 2"));
+        QCOMPARE(tabs->tabText(2), QStringLiteral("График 3"));
+
+        /* Дырка заполняется первой. */
+        emit tabs->tabCloseRequested(1);
+        QCOMPARE(window.plotCount(), 2);
+        window.addPlotTab();
+        QCOMPARE(tabs->tabText(2), QStringLiteral("График 2"));
+
+        /* Переименованная вкладка номер освобождает. */
+        tabs->setTabText(0, QStringLiteral("Канал"));
+        window.addPlotTab();
+        QCOMPARE(tabs->tabText(3), QStringLiteral("График 1"));
+    }
+
     /*
      * Ручная проверка на живом потоке, например от имитатора:
      *   UNIMON_LIVE_PORT=12345 UNIMON_LIVE_SECONDS=15 UNIMON_TEST_SHOTS=каталог
@@ -644,10 +842,10 @@ private slots:
         QVERIFY(filter != nullptr);
         window.findChild<QSpinBox *>(QStringLiteral("udpPort"))->setValue(portNumber);
 
-        if (adapter.isEmpty()) {
-            buttonByText(window, QStringLiteral("Слушать"))->click();
-        } else {
+        if (!adapter.isEmpty()) {
             /* UNIMON_LIVE_ADAPTER: вместо сокета слушать карты, в имени которых есть эта строка. */
+            window.findChild<QCheckBox *>(QStringLiteral("udpEnabled"))->setChecked(false);
+
             auto *list = window.findChild<QListWidget *>(QStringLiteral("hsrAdapters"));
             int opened = 0;
 
@@ -661,6 +859,8 @@ private slots:
 
             QVERIFY2(opened > 0, "нет сетевой карты с таким именем");
         }
+
+        startAction(window)->trigger();
 
         const int seconds = qMax(2, qEnvironmentVariableIntValue("UNIMON_LIVE_SECONDS"));
 

@@ -44,6 +44,66 @@ QModelIndex findSignal(const QAbstractItemModel &model, const QString &path, con
     return QModelIndex();
 }
 
+/* Строка по ключу (KeyRole): устройство - имя, группа - "устройство/группа". */
+QModelIndex findKey(const QAbstractItemModel &model, const QString &key, const QModelIndex &parent = QModelIndex())
+{
+    for (int row = 0; row < model.rowCount(parent); row++) {
+        const QModelIndex index = model.index(row, SignalTreeModel::ColName, parent);
+
+        if (index.data(SignalTreeModel::KeyRole).toString() == key) {
+            return index;
+        }
+
+        const QModelIndex found = findKey(model, key, index);
+
+        if (found.isValid()) {
+            return found;
+        }
+    }
+
+    return QModelIndex();
+}
+
+int stateOf(const QAbstractItemModel &model, const QString &key)
+{
+    const QModelIndex index = findKey(model, key);
+
+    return index.isValid() ? index.data(Qt::CheckStateRole).toInt() : -1;
+}
+
+/* Что испустил signalToggled: "путь:1" или "путь:0", в порядке испускания. */
+QStringList toggled(const QSignalSpy &spy)
+{
+    QStringList out;
+
+    for (const QList<QVariant> &args : spy) {
+        out.append(args.at(0).toString() + (args.at(1).toBool() ? QStringLiteral(":1") : QStringLiteral(":0")));
+    }
+
+    return out;
+}
+
+/* Ключи узлов (не сигналов), для которых испущен dataChanged с CheckStateRole. */
+QStringList changedNodes(const QSignalSpy &spy)
+{
+    QStringList out;
+
+    for (const QList<QVariant> &args : spy) {
+        const QModelIndex first = args.at(0).toModelIndex();
+
+        if (first.data(SignalTreeModel::PathRole).toString().isEmpty()
+            && args.at(2).value<QVector<int>>().contains(Qt::CheckStateRole)) {
+            out.append(first.data(SignalTreeModel::KeyRole).toString());
+        }
+    }
+
+    return out;
+}
+
+constexpr int kUnchecked = static_cast<int>(Qt::Unchecked);
+constexpr int kPartial = static_cast<int>(Qt::PartiallyChecked);
+constexpr int kChecked = static_cast<int>(Qt::Checked);
+
 } // namespace
 
 class TestSignalTree : public QObject
@@ -100,13 +160,21 @@ private slots:
         QCOMPARE(up.data(Qt::CheckStateRole).toInt(), static_cast<int>(Qt::Checked));
         QVERIFY(state.flags() & Qt::ItemIsUserCheckable);
 
-        QVERIFY(!dev.data(Qt::CheckStateRole).isValid());
-        QVERIFY(!group.data(Qt::CheckStateRole).isValid());
-        QVERIFY(!(dev.flags() & Qt::ItemIsUserCheckable));
-        QVERIFY(!(group.flags() & Qt::ItemIsUserCheckable));
+        /* У устройства и группы галочка тоже есть: сводка по сигналам под ними. */
+        QCOMPARE(dev.data(Qt::CheckStateRole).toInt(), kPartial);
+        QCOMPARE(group.data(Qt::CheckStateRole).toInt(), kPartial);
+        QVERIFY(dev.flags() & Qt::ItemIsUserCheckable);
+        QVERIFY(group.flags() & Qt::ItemIsUserCheckable);
+
+        /* Трёхсостоятельность - не флагом: он в Qt 6 переименован. */
+        QVERIFY(!(group.flags() & Qt::ItemIsAutoTristate));
 
         for (int col = SignalTreeModel::ColValue; col < SignalTreeModel::ColCount; col++) {
             const QModelIndex other = model.index(0, col, group);
+            const QModelIndex otherGroup = model.index(0, col, dev);
+
+            QVERIFY(!otherGroup.data(Qt::CheckStateRole).isValid());
+            QVERIFY(!(otherGroup.flags() & Qt::ItemIsUserCheckable));
 
             QVERIFY(!other.data(Qt::CheckStateRole).isValid());
             QVERIFY(!(other.flags() & Qt::ItemIsUserCheckable));
@@ -140,9 +208,8 @@ private slots:
         const QModelIndex group = state.parent();
 
         QVERIFY(!model.setData(state, QStringLiteral("x"), Qt::EditRole));
-        QVERIFY(!model.setData(group, Qt::Checked, Qt::CheckStateRole));
-        QVERIFY(!model.setData(model.index(0, 0), Qt::Checked, Qt::CheckStateRole));
         QVERIFY(!model.setData(model.index(0, SignalTreeModel::ColValue, group), Qt::Checked, Qt::CheckStateRole));
+        QVERIFY(!model.setData(group, Qt::Checked, Qt::EditRole));
         QCOMPARE(spy.count(), 2);
     }
 
@@ -159,12 +226,17 @@ private slots:
         /* STATE остаётся, S снимается, X ставится; неизвестный путь не мешает. */
         model.setCheckedPaths({QStringLiteral("1A/K_OK/STATE"), QStringLiteral("1A/K_AUX/X"), QStringLiteral("no/such/path")});
 
-        QCOMPARE(spy.count(), 2);
+        /* Два сигнала, их две группы и два устройства. */
+        QCOMPARE(spy.count(), 6);
 
         QSet<QString> changed;
 
         for (const QList<QVariant> &args : spy) {
             const QModelIndex first = args.at(0).toModelIndex();
+
+            if (first.data(SignalTreeModel::PathRole).toString().isEmpty()) {
+                continue;
+            }
 
             QCOMPARE(args.at(1).toModelIndex(), first);
             QCOMPARE(first.column(), static_cast<int>(SignalTreeModel::ColName));
@@ -178,6 +250,247 @@ private slots:
         spy.clear();
         model.setCheckedPaths({QStringLiteral("1A/K_OK/STATE"), QStringLiteral("1A/K_AUX/X"), QStringLiteral("no/such/path")});
         QCOMPARE(spy.count(), 0);
+    }
+
+    void nodeStatesFollowSignals()
+    {
+        Registry registry;
+        SignalTreeModel model(&registry);
+
+        fill(registry);
+
+        QCOMPARE(stateOf(model, QStringLiteral("1A")), kUnchecked);
+        QCOMPARE(stateOf(model, QStringLiteral("1A/K_OK")), kUnchecked);
+
+        model.setCheckedPaths({QStringLiteral("1A/K_OK/UP")});
+        QCOMPARE(stateOf(model, QStringLiteral("1A/K_OK")), kPartial);
+        QCOMPARE(stateOf(model, QStringLiteral("1A/K_AUX")), kUnchecked);
+        QCOMPARE(stateOf(model, QStringLiteral("1A")), kPartial);
+        QCOMPARE(stateOf(model, QStringLiteral("2B")), kUnchecked);
+
+        model.setCheckedPaths({QStringLiteral("1A/K_OK/UP"), QStringLiteral("1A/K_OK/STATE")});
+        QCOMPARE(stateOf(model, QStringLiteral("1A/K_OK")), kChecked);
+        QCOMPARE(stateOf(model, QStringLiteral("1A")), kPartial);
+
+        model.setCheckedPaths(
+            {QStringLiteral("1A/K_OK/UP"), QStringLiteral("1A/K_OK/STATE"), QStringLiteral("1A/K_AUX/X")});
+        QCOMPARE(stateOf(model, QStringLiteral("1A")), kChecked);
+        QCOMPARE(stateOf(model, QStringLiteral("2B")), kUnchecked);
+
+        /* Другие колонки узла галочки не имеют. */
+        QVERIFY(!model.index(0, SignalTreeModel::ColValue).data(Qt::CheckStateRole).isValid());
+
+        model.setCheckedPaths({});
+        QCOMPARE(stateOf(model, QStringLiteral("1A")), kUnchecked);
+        QCOMPARE(stateOf(model, QStringLiteral("1A/K_OK")), kUnchecked);
+    }
+
+    void clickGroupTogglesAllBelow()
+    {
+        Registry registry;
+        SignalTreeModel model(&registry);
+
+        fill(registry);
+
+        QSignalSpy spy(&model, &SignalTreeModel::signalToggled);
+        const QModelIndex group = findKey(model, QStringLiteral("1A/K_OK"));
+
+        /* Ничего не отмечено: ставим всё, сверху вниз. */
+        QVERIFY(model.setData(group, Qt::Checked, Qt::CheckStateRole));
+        QCOMPARE(toggled(spy), (QStringList{QStringLiteral("1A/K_OK/STATE:1"), QStringLiteral("1A/K_OK/UP:1")}));
+
+        /* Часть отмечена: добиваем недостающие, а не снимаем. */
+        spy.clear();
+        model.setCheckedPaths({QStringLiteral("1A/K_OK/UP")});
+        QVERIFY(model.setData(group, Qt::Checked, Qt::CheckStateRole));
+        QCOMPARE(toggled(spy), (QStringList{QStringLiteral("1A/K_OK/STATE:1")}));
+
+        /* Значение в setData не важно: представление без ItemIsTristate шлёт то Checked, то Unchecked. */
+        spy.clear();
+        QVERIFY(model.setData(group, Qt::Unchecked, Qt::CheckStateRole));
+        QCOMPARE(toggled(spy), (QStringList{QStringLiteral("1A/K_OK/STATE:1")}));
+
+        /* Все отмечены: снимаем все; соседняя группа не трогается. */
+        spy.clear();
+        model.setCheckedPaths(
+            {QStringLiteral("1A/K_OK/UP"), QStringLiteral("1A/K_OK/STATE"), QStringLiteral("1A/K_AUX/X")});
+        QVERIFY(model.setData(group, Qt::Checked, Qt::CheckStateRole));
+        QCOMPARE(toggled(spy), (QStringList{QStringLiteral("1A/K_OK/STATE:0"), QStringLiteral("1A/K_OK/UP:0")}));
+
+        /* Сам набор модель не меняет. */
+        QCOMPARE(model.checkedPaths().size(), 3);
+    }
+
+    void clickDeviceTogglesAllBelow()
+    {
+        Registry registry;
+        SignalTreeModel model(&registry);
+
+        fill(registry);
+
+        QSignalSpy spy(&model, &SignalTreeModel::signalToggled);
+        const QModelIndex device = findKey(model, QStringLiteral("1A"));
+
+        QVERIFY(model.setData(device, Qt::Checked, Qt::CheckStateRole));
+        QCOMPARE(toggled(spy), (QStringList{QStringLiteral("1A/K_OK/STATE:1"), QStringLiteral("1A/K_OK/UP:1"),
+                                            QStringLiteral("1A/K_AUX/X:1")}));
+
+        spy.clear();
+        model.setCheckedPaths({QStringLiteral("1A/K_OK/UP"), QStringLiteral("2B/G/S")});
+        QVERIFY(model.setData(device, Qt::Checked, Qt::CheckStateRole));
+        QCOMPARE(toggled(spy), (QStringList{QStringLiteral("1A/K_OK/STATE:1"), QStringLiteral("1A/K_AUX/X:1")}));
+
+        spy.clear();
+        model.setCheckedPaths({QStringLiteral("1A/K_OK/UP"), QStringLiteral("1A/K_OK/STATE"),
+                               QStringLiteral("1A/K_AUX/X"), QStringLiteral("2B/G/S")});
+        QVERIFY(model.setData(device, Qt::Checked, Qt::CheckStateRole));
+        QCOMPARE(toggled(spy), (QStringList{QStringLiteral("1A/K_OK/STATE:0"), QStringLiteral("1A/K_OK/UP:0"),
+                                            QStringLiteral("1A/K_AUX/X:0")}));
+    }
+
+    void clickAndStatesUnderFilter()
+    {
+        Registry registry;
+        SignalTreeModel model(&registry);
+        SignalFilterModel proxy;
+
+        proxy.setSourceModel(&model);
+        fill(registry);
+
+        /* Виден только STATE; UP и X отмечены, но под отбором их нет. */
+        model.setCheckedPaths({QStringLiteral("1A/K_OK/UP"), QStringLiteral("1A/K_AUX/X")});
+        proxy.setQuery(QStringLiteral("state"));
+
+        QCOMPARE(stateOf(proxy, QStringLiteral("1A/K_OK")), kUnchecked);
+        QCOMPARE(stateOf(proxy, QStringLiteral("1A")), kUnchecked);
+        QCOMPARE(stateOf(model, QStringLiteral("1A/K_OK")), kPartial);
+        QVERIFY(!findKey(proxy, QStringLiteral("1A/K_AUX")).isValid());
+
+        QSignalSpy spy(&model, &SignalTreeModel::signalToggled);
+
+        QVERIFY(proxy.setData(findKey(proxy, QStringLiteral("1A")), Qt::Checked, Qt::CheckStateRole));
+        QCOMPARE(toggled(spy), (QStringList{QStringLiteral("1A/K_OK/STATE:1")}));
+
+        model.setCheckedPaths(
+            {QStringLiteral("1A/K_OK/UP"), QStringLiteral("1A/K_AUX/X"), QStringLiteral("1A/K_OK/STATE")});
+        QCOMPARE(stateOf(proxy, QStringLiteral("1A/K_OK")), kChecked);
+        QCOMPARE(stateOf(proxy, QStringLiteral("1A")), kChecked);
+
+        /* Все видимые отмечены: снимаем только их, скрытые UP и X остаются. */
+        spy.clear();
+        QVERIFY(proxy.setData(findKey(proxy, QStringLiteral("1A/K_OK")), Qt::Checked, Qt::CheckStateRole));
+        QCOMPARE(toggled(spy), (QStringList{QStringLiteral("1A/K_OK/STATE:0")}));
+
+        /* Видны две из трёх отмеченных частично: узел "часть", щелчок добивает. */
+        proxy.setQuery(QStringLiteral("k_ok"));
+        model.setCheckedPaths({QStringLiteral("1A/K_OK/UP")});
+        QCOMPARE(stateOf(proxy, QStringLiteral("1A/K_OK")), kPartial);
+        QCOMPARE(stateOf(proxy, QStringLiteral("1A")), kPartial);
+
+        spy.clear();
+        QVERIFY(proxy.setData(findKey(proxy, QStringLiteral("1A")), Qt::Checked, Qt::CheckStateRole));
+        QCOMPARE(toggled(spy), (QStringList{QStringLiteral("1A/K_OK/STATE:1")}));
+
+        /* Отбор сброшен: узел снова считает по всем сигналам и щелчок действует на всё. */
+        proxy.setQuery(QString());
+        QCOMPARE(stateOf(proxy, QStringLiteral("1A")), kPartial);
+
+        spy.clear();
+        QVERIFY(proxy.setData(findKey(proxy, QStringLiteral("1A")), Qt::Checked, Qt::CheckStateRole));
+        QCOMPARE(toggled(spy), (QStringList{QStringLiteral("1A/K_OK/STATE:1"), QStringLiteral("1A/K_AUX/X:1")}));
+    }
+
+    void filterChangeNotifiesNodes()
+    {
+        Registry registry;
+        SignalTreeModel model(&registry);
+        SignalFilterModel proxy;
+
+        proxy.setSourceModel(&model);
+        fill(registry);
+        model.setCheckedPaths({QStringLiteral("1A/K_OK/UP")});
+
+        QSignalSpy spy(&proxy, &QAbstractItemModel::dataChanged);
+
+        proxy.setQuery(QStringLiteral("up"));
+
+        const QStringList nodes = changedNodes(spy);
+
+        QVERIFY(nodes.contains(QStringLiteral("1A")));
+        QVERIFY(nodes.contains(QStringLiteral("1A/K_OK")));
+        QCOMPARE(stateOf(proxy, QStringLiteral("1A/K_OK")), kChecked);
+    }
+
+    void parentsNotifiedOnSetCheckedPaths()
+    {
+        Registry registry;
+        SignalTreeModel model(&registry);
+
+        fill(registry);
+
+        QSignalSpy dataSpy(&model, &QAbstractItemModel::dataChanged);
+        QSignalSpy resetSpy(&model, &QAbstractItemModel::modelReset);
+        QSignalSpy insertSpy(&model, &QAbstractItemModel::rowsInserted);
+        QSignalSpy removeSpy(&model, &QAbstractItemModel::rowsRemoved);
+
+        /* Меняется только 1A/K_OK/STATE: затронуты его группа и устройство, и только они. */
+        model.setCheckedPaths({QStringLiteral("1A/K_OK/STATE")});
+
+        QCOMPARE(changedNodes(dataSpy), (QStringList{QStringLiteral("1A/K_OK"), QStringLiteral("1A")}));
+
+        /* Дерево не перестраивалось: раскрытие узлов в представлении сохранится. */
+        QCOMPARE(resetSpy.count(), 0);
+        QCOMPARE(insertSpy.count(), 0);
+        QCOMPARE(removeSpy.count(), 0);
+
+        /* Изменения в двух устройствах: устройство уведомляется один раз, после своих групп. */
+        dataSpy.clear();
+        model.setCheckedPaths(
+            {QStringLiteral("1A/K_OK/STATE"), QStringLiteral("1A/K_AUX/X"), QStringLiteral("2B/G/S")});
+        QCOMPARE(changedNodes(dataSpy), (QStringList{QStringLiteral("1A/K_AUX"), QStringLiteral("1A"),
+                                                     QStringLiteral("2B/G"), QStringLiteral("2B")}));
+    }
+
+    void newSignalUpdatesNodeStates()
+    {
+        Registry registry;
+        SignalTreeModel model(&registry);
+
+        fill(registry);
+
+        const int d = registry.ensureDevice(QStringLiteral("1A"), QStringLiteral("test"));
+        const int g = registry.ensureGroup(d, QStringLiteral("K_AUX"));
+
+        /* Путь PRE в наборе уже есть, а сигнала пока нет. */
+        model.setCheckedPaths({QStringLiteral("1A/K_AUX/X"), QStringLiteral("1A/K_AUX/PRE")});
+        QCOMPARE(stateOf(model, QStringLiteral("1A/K_AUX")), kChecked);
+
+        QSignalSpy dataSpy(&model, &QAbstractItemModel::dataChanged);
+        QSignalSpy resetSpy(&model, &QAbstractItemModel::modelReset);
+
+        /* Неотмеченный новичок: "все" превращается в "часть". */
+        registry.defineSignal(g, QStringLiteral("NEW"), ValueKind::Unsigned, 8, nullptr);
+
+        QCOMPARE(stateOf(model, QStringLiteral("1A/K_AUX")), kPartial);
+        QCOMPARE(stateOf(model, QStringLiteral("1A")), kPartial);
+        QCOMPARE(changedNodes(dataSpy), (QStringList{QStringLiteral("1A/K_AUX"), QStringLiteral("1A")}));
+        QCOMPARE(resetSpy.count(), 0);
+
+        /* Новичок с путём, уже лежащим в наборе, сразу считается отмеченным. */
+        model.setCheckedPaths(
+            {QStringLiteral("1A/K_AUX/X"), QStringLiteral("1A/K_AUX/PRE"), QStringLiteral("1A/K_AUX/NEW")});
+        QCOMPARE(stateOf(model, QStringLiteral("1A/K_AUX")), kChecked);
+
+        registry.defineSignal(g, QStringLiteral("PRE"), ValueKind::Unsigned, 8, nullptr);
+        QCOMPARE(stateOf(model, QStringLiteral("1A/K_AUX")), kChecked);
+        QCOMPARE(stateOf(model, QStringLiteral("1A")), kPartial);
+
+        const int late = registry.ensureGroup(d, QStringLiteral("K_LATE"));
+
+        model.setCheckedPaths({QStringLiteral("1A/K_LATE/Z")});
+        registry.defineSignal(late, QStringLiteral("Z"), ValueKind::Bool, 1, nullptr);
+        QCOMPARE(stateOf(model, QStringLiteral("1A/K_LATE")), kChecked);
+        QCOMPARE(stateOf(model, QStringLiteral("1A")), kPartial);
     }
 
     void resetClearsAndRebuilds()

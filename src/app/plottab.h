@@ -1,6 +1,12 @@
 #pragma once
 
-/* Вкладка графика: панель управления, диаграммы и строка с курсорами. */
+/*
+ * Вкладка графика: панель управления, диаграммы и строка с курсорами.
+ *
+ * На панели: кнопки-значки (слежение, крупнее, мельче, показать всё, убрать
+ * курсоры) с названием действия в подсказке, надпись масштаба (цена деления и
+ * ширина окна, scaleLabel), списки режима времени и подписей шкалы, статус.
+ */
 
 #include "app/workspace.h"
 
@@ -30,9 +36,19 @@ public:
     /* name игнорируется. */
     void applyConfig(const PlotConfig &config);
 
+protected:
+    void changeEvent(QEvent *event) override;
+
 private:
+    void updateIcons();
+
     WaveformView *m_view;
     QToolButton *m_follow;
+    QToolButton *m_zoomIn;
+    QToolButton *m_zoomOut;
+    QToolButton *m_fit;
+    QToolButton *m_clearCursors;
+    QLabel *m_scale;
     QComboBox *m_timeMode;
     QComboBox *m_axisMode;
     QLabel *m_status;

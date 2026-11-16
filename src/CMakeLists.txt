@@ -59,6 +59,8 @@ unimon_setup_target(unimon_io)
 add_library(unimon_ui STATIC
     app/engine.cpp
     app/engine.h
+    app/icons.cpp
+    app/icons.h
     app/mainwindow.cpp
     app/mainwindow.h
     app/plottab.cpp

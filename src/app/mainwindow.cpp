@@ -1,6 +1,7 @@
 #include "app/mainwindow.h"
 
 #include "app/engine.h"
+#include "app/icons.h"
 #include "app/plottab.h"
 #include "app/signaltreemodel.h"
 #include "app/sourcespanel.h"
@@ -108,15 +109,23 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     m_tabs->setMovable(true);
     m_tabs->setDocumentMode(true);
 
+    /*
+     * Новый график - одно действие на всех: кнопка в углу вкладок, верхняя
+     * панель и меню "Вид" вызывают его же.
+     */
+    m_newPlot = new QAction(icon(Icon::AddPlot, palette()), QStringLiteral("Новый график"), this);
+    m_newPlot->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_T));
+    m_newPlot->setToolTip(QStringLiteral("Новый график (Ctrl+T)\nНовая вкладка графика. Двойной щелчок по вкладке - переименовать."));
+
     auto *newTab = new QToolButton;
 
-    newTab->setText(QStringLiteral("+ график"));
+    newTab->setDefaultAction(m_newPlot);
+    newTab->setToolButtonStyle(Qt::ToolButtonIconOnly);
     newTab->setAutoRaise(true);
-    newTab->setToolTip(QStringLiteral("Новая вкладка графика. Двойной щелчок по вкладке - переименовать."));
     m_tabs->setCornerWidget(newTab, Qt::TopRightCorner);
     setCentralWidget(m_tabs);
 
-    connect(newTab, &QToolButton::clicked, this, &MainWindow::addPlotTab);
+    connect(m_newPlot, &QAction::triggered, this, [this] { addPlotTab(); });
     connect(m_tabs->tabBar(), &QTabBar::tabBarDoubleClicked, this, &MainWindow::renameTab);
     connect(m_tabs, &QTabWidget::currentChanged, this, &MainWindow::updateChecks);
     connect(m_tabs, &QTabWidget::tabCloseRequested, this, [this](const int index) {
@@ -125,7 +134,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
         m_tabs->removeTab(index);
         page->deleteLater();
 
-        /* Без вкладок полоса вкладок схлопывается вместе с кнопкой "+ график": одна вкладка есть всегда. */
+        /* Без вкладок полоса вкладок схлопывается вместе с кнопкой нового графика: одна вкладка есть всегда. */
         if (m_tabs->count() == 0) {
             addPlotTab();
         }
@@ -137,8 +146,9 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     sourcesDock->setObjectName(QStringLiteral("sourcesDock"));
     auto *sources = new SourcesPanel(m_engine);
 
-    /* Включение первого источника начинает новый захват и стирает прежний. */
+    /* Старт начинает новый захват и стирает прежний. */
     sources->setStartGuard([this] { return confirmErase(); });
+    connect(sources, &SourcesPanel::message, this, [this](const QString &text) { statusBar()->showMessage(text, kMessageMs); });
     sourcesDock->setWidget(sources);
     addDockWidget(Qt::LeftDockWidgetArea, sourcesDock);
 
@@ -185,10 +195,12 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     statusBar()->addWidget(m_capture);
     statusBar()->addPermanentWidget(m_totals);
 
-    createMenus();
+    createMenus(sources);
 
     QMenu *view = menuBar()->addMenu(QStringLiteral("Вид"));
 
+    view->addAction(m_newPlot);
+    view->addSeparator();
     view->addAction(sourcesDock->toggleViewAction());
     view->addAction(signalsDock->toggleViewAction());
 
@@ -267,6 +279,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
 
     connect(m_engine, &Engine::captureChanged, this, [this] {
         updateTitle();
+        updateCaptureActions();
         refresh();
     });
 
@@ -280,16 +293,20 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     applyWorkspace(m_session.workspace);
     rebuildRecentMenu();
     updateTitle();
+    updateCaptureActions();
     refresh();
 }
 
-void MainWindow::createMenus()
+void MainWindow::createMenus(SourcesPanel *sources)
 {
     QMenu *file = menuBar()->addMenu(QStringLiteral("Файл"));
+    QMenu *capture = menuBar()->addMenu(QStringLiteral("Захват"));
     auto *bar = addToolBar(QStringLiteral("Захват"));
 
+    /* Только значки: названия и клавиши - в подсказках. */
     bar->setObjectName(QStringLiteral("captureToolBar"));
-    bar->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    bar->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    bar->setIconSize(QSize(22, 22));
 
     const auto add = [this, file](const QString &text, const QKeySequence &shortcut, const auto slot) {
         QAction *action = file->addAction(text);
@@ -304,9 +321,21 @@ void MainWindow::createMenus()
     QAction *save = add(QStringLiteral("Сохранить захват…"), QKeySequence(Qt::CTRL | Qt::Key_S), &MainWindow::askSaveCapture);
     QAction *clear = add(QStringLiteral("Очистить захват"), QKeySequence(Qt::CTRL | Qt::Key_L), &MainWindow::askClearCapture);
 
-    open->setToolTip(QStringLiteral("Показать захват, сохранённый в файл. Приём при этом останавливается."));
-    save->setToolTip(QStringLiteral("Сохранить всё принятое за захват: все сигналы, а не только выведенные на графики."));
-    clear->setToolTip(QStringLiteral("Стереть принятое. Идущий захват начнётся заново с нуля; графики и лучи останутся."));
+    open->setIcon(icon(Icon::Open, palette()));
+    save->setIcon(icon(Icon::Save, palette()));
+    clear->setIcon(icon(Icon::Clear, palette()));
+    open->setToolTip(QStringLiteral("Открыть захват (Ctrl+O)\nПоказать захват, сохранённый в файл. Приём при этом останавливается."));
+    save->setToolTip(QStringLiteral(
+        "Сохранить захват (Ctrl+S)\nСохранить всё принятое за захват: все сигналы, а не только выведенные на графики."));
+    clear->setToolTip(QStringLiteral(
+        "Очистить захват (Ctrl+L)\nСтереть принятое. Идущий захват начнётся заново с нуля; графики и лучи останутся."));
+
+    m_openCapture = open;
+    m_saveCapture = save;
+    m_clearCapture = clear;
+
+    capture->addAction(sources->startAction());
+    capture->addAction(sources->stopAction());
 
     file->addSeparator();
     add(QStringLiteral("Новое рабочее пространство"), QKeySequence(), &MainWindow::newWorkspace);
@@ -324,9 +353,41 @@ void MainWindow::createMenus()
     quit->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Q));
     connect(quit, &QAction::triggered, this, &QWidget::close);
 
+    bar->addAction(sources->startAction());
+    bar->addAction(sources->stopAction());
+    bar->addSeparator();
     bar->addAction(open);
     bar->addAction(save);
     bar->addAction(clear);
+    bar->addSeparator();
+    bar->addAction(m_newPlot);
+}
+
+void MainWindow::updateCaptureActions()
+{
+    /* Сохранять и стирать нечего, пока захвата нет. */
+    const bool any = m_engine->captureState() != Engine::CaptureState::Empty;
+
+    m_saveCapture->setEnabled(any);
+    m_clearCapture->setEnabled(any);
+}
+
+QString MainWindow::freePlotName() const
+{
+    /* Наименьший свободный номер: закрыл единственную вкладку - новая снова "График 1". */
+    QSet<QString> used;
+
+    for (int i = 0; i < m_tabs->count(); i++) {
+        used.insert(m_tabs->tabText(i));
+    }
+
+    for (int n = 1;; n++) {
+        const QString name = QStringLiteral("График %1").arg(n);
+
+        if (!used.contains(name)) {
+            return name;
+        }
+    }
 }
 
 PlotTab *MainWindow::createTab(const QString &name)
@@ -339,8 +400,7 @@ PlotTab *MainWindow::createTab(const QString &name)
         }
     });
 
-    m_plotCounter++;
-    m_tabs->setCurrentIndex(m_tabs->addTab(tab, name.isEmpty() ? QStringLiteral("График %1").arg(m_plotCounter) : name));
+    m_tabs->setCurrentIndex(m_tabs->addTab(tab, name.isEmpty() ? freePlotName() : name));
 
     return tab;
 }
@@ -458,8 +518,6 @@ void MainWindow::applyWorkspace(const Workspace &workspace)
         m_tabs->removeTab(0);
         page->deleteLater();
     }
-
-    m_plotCounter = 0;
 
     for (const PlotConfig &config : workspace.plots) {
         createTab(config.name)->applyConfig(config);

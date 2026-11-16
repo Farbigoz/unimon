@@ -245,7 +245,8 @@ Qt::ItemFlags SignalTreeModel::flags(const QModelIndex &index) const
 
     Qt::ItemFlags result = Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsDragEnabled;
 
-    if (index.column() == ColName && position(index).level == LevelSignal) {
+    /* Без ItemIsTristate: частичное состояние отдаёт data(), а щелчок обрабатывает setData(). */
+    if (index.column() == ColName) {
         result |= Qt::ItemIsUserCheckable;
     }
 
@@ -259,16 +260,63 @@ bool SignalTreeModel::setData(const QModelIndex &index, const QVariant &value, c
     }
 
     const Position p = position(index);
+    const DeviceNode &device = m_devices[p.device];
 
-    if (p.level != LevelSignal) {
-        return false;
+    if (p.level == LevelSignal) {
+        const int id = device.groups[p.group].signalIds[p.signal];
+
+        emit signalToggled(m_registry->signal(id).path, value.toInt() == Qt::Checked);
+
+        return true;
     }
 
-    const int id = m_devices[p.device].groups[p.group].signalIds[p.signal];
+    /* Значение не важно: у частично отмеченного узла представление пришлёт Checked, а нужно "все". */
+    const bool whole = p.level == LevelDevice;
+    const int from = whole ? 0 : p.group;
+    const int to = whole ? device.groups.size() : p.group + 1;
+    const bool on = whole ? device.checked != device.signalCount
+                          : device.groups[p.group].checked != device.groups[p.group].signalIds.size();
+    QStringList paths;
 
-    emit signalToggled(m_registry->signal(id).path, value.toInt() == Qt::Checked);
+    for (int g = from; g < to; g++) {
+        for (const int id : device.groups[g].signalIds) {
+            paths.append(m_registry->signal(id).path);
+        }
+    }
+
+    toggleSignals(paths, on);
 
     return true;
+}
+
+void SignalTreeModel::toggleSignals(const QStringList &paths, const bool on)
+{
+    /* Окно в ответ на каждый сигнал меняет набор: список строим заранее, а не по живому набору. */
+    QStringList changing;
+
+    for (const QString &path : paths) {
+        if (m_checked.contains(path) != on) {
+            changing.append(path);
+        }
+    }
+
+    for (const QString &path : changing) {
+        emit signalToggled(path, on);
+    }
+}
+
+Qt::CheckState SignalTreeModel::summary(const int checked, const int total)
+{
+    if (checked <= 0) {
+        return Qt::Unchecked;
+    }
+
+    return checked >= total ? Qt::Checked : Qt::PartiallyChecked;
+}
+
+void SignalTreeModel::emitCheckChanged(const QModelIndex &index)
+{
+    emit dataChanged(index, index, {Qt::CheckStateRole});
 }
 
 void SignalTreeModel::setCheckedPaths(const QSet<QString> &paths)
@@ -281,28 +329,61 @@ void SignalTreeModel::setCheckedPaths(const QSet<QString> &paths)
 
     m_checked = paths;
 
+    /* Сначала пересчитываем все счётчики и только потом сообщаем: слушатель увидит согласованное дерево. */
+    struct Change {
+        int device;
+        int group;
+        QVector<int> rows;
+    };
+
+    QVector<Change> changes;
+
     for (int d = 0; d < m_devices.size(); d++) {
-        const DeviceNode &device = m_devices[d];
+        DeviceNode &device = m_devices[d];
+
+        device.checked = 0;
 
         for (int g = 0; g < device.groups.size(); g++) {
-            const QVector<int> &ids = device.groups[g].signalIds;
-            QModelIndex groupIndex;
+            GroupNode &group = device.groups[g];
+            Change change{d, g, QVector<int>()};
 
-            for (int s = 0; s < ids.size(); s++) {
-                const QString &path = m_registry->signal(ids[s]).path;
+            group.checked = 0;
 
-                if (old.contains(path) == m_checked.contains(path)) {
-                    continue;
+            for (int s = 0; s < group.signalIds.size(); s++) {
+                const QString &path = m_registry->signal(group.signalIds[s]).path;
+                const bool on = m_checked.contains(path);
+
+                if (on) {
+                    group.checked++;
                 }
 
-                if (!groupIndex.isValid()) {
-                    groupIndex = index(g, 0, index(d, 0));
+                if (on != old.contains(path)) {
+                    change.rows.append(s);
                 }
-
-                const QModelIndex row = index(s, ColName, groupIndex);
-
-                emit dataChanged(row, row, {Qt::CheckStateRole});
             }
+
+            device.checked += group.checked;
+
+            if (!change.rows.isEmpty()) {
+                changes.append(change);
+            }
+        }
+    }
+
+    for (int i = 0; i < changes.size(); i++) {
+        const Change &change = changes[i];
+        const QModelIndex deviceIndex = index(change.device, 0);
+        const QModelIndex groupIndex = index(change.group, 0, deviceIndex);
+
+        for (const int s : change.rows) {
+            emitCheckChanged(index(s, ColName, groupIndex));
+        }
+
+        /* Узлы сообщаем без сравнения состояния: под отбором оно зависит от видимых сигналов. */
+        emitCheckChanged(groupIndex);
+
+        if (i + 1 == changes.size() || changes[i + 1].device != change.device) {
+            emitCheckChanged(deviceIndex);
         }
     }
 }
@@ -315,6 +396,17 @@ QVariant SignalTreeModel::data(const QModelIndex &index, const int role) const
 
     const Position p = position(index);
     const DeviceNode &deviceNode = m_devices[p.device];
+
+    if (role == Qt::CheckStateRole && p.level != LevelSignal) {
+        if (index.column() != ColName) {
+            return QVariant();
+        }
+
+        return static_cast<int>(p.level == LevelDevice
+                                    ? summary(deviceNode.checked, deviceNode.signalCount)
+                                    : summary(deviceNode.groups[p.group].checked,
+                                              deviceNode.groups[p.group].signalIds.size()));
+    }
 
     if (p.level == LevelDevice) {
         return deviceData(m_registry->device(deviceNode.id), index.column(), role);
@@ -532,12 +624,26 @@ void SignalTreeModel::onSignalAdded(const int id)
         return;
     }
 
-    GroupNode &group = m_devices[it.value().first].groups[it.value().second];
+    DeviceNode &device = m_devices[it.value().first];
+    GroupNode &group = device.groups[it.value().second];
     const int row = group.signalIds.size();
+    const QModelIndex deviceIndex = index(it.value().first, 0);
+    const QModelIndex groupIndex = index(it.value().second, 0, deviceIndex);
 
-    beginInsertRows(index(it.value().second, 0, index(it.value().first, 0)), row, row);
+    beginInsertRows(groupIndex, row, row);
     group.signalIds.append(id);
+    device.signalCount++;
+
+    if (m_checked.contains(m_registry->signal(id).path)) {
+        group.checked++;
+        device.checked++;
+    }
+
     endInsertRows();
+
+    /* Новый сигнал меняет сводку родителей (например, "все" -> "часть"); сами они не пересоздаются. */
+    emitCheckChanged(groupIndex);
+    emitCheckChanged(deviceIndex);
 }
 
 void SignalTreeModel::onSignalChanged(const int id)
@@ -562,12 +668,88 @@ SignalFilterModel::SignalFilterModel(QObject *parent) : QSortFilterProxyModel(pa
     setRecursiveFilteringEnabled(true);
 }
 
+void SignalFilterModel::notifyNodeStates(const QModelIndex &parent)
+{
+    for (int row = 0; row < rowCount(parent); row++) {
+        const QModelIndex node = index(row, SignalTreeModel::ColName, parent);
+
+        if (rowCount(node) > 0) {
+            emit dataChanged(node, node, {Qt::CheckStateRole});
+            notifyNodeStates(node);
+        }
+    }
+}
+
+void SignalFilterModel::countVisible(const QModelIndex &parent, int &total, int &checked) const
+{
+    for (int row = 0; row < rowCount(parent); row++) {
+        const QModelIndex child = index(row, SignalTreeModel::ColName, parent);
+
+        if (child.data(SignalTreeModel::PathRole).toString().isEmpty()) {
+            countVisible(child, total, checked);
+            continue;
+        }
+
+        total++;
+
+        if (child.data(Qt::CheckStateRole).toInt() == Qt::Checked) {
+            checked++;
+        }
+    }
+}
+
+QVariant SignalFilterModel::data(const QModelIndex &index, const int role) const
+{
+    if (role != Qt::CheckStateRole || m_words.isEmpty() || !index.isValid()
+        || index.column() != SignalTreeModel::ColName
+        || !QSortFilterProxyModel::data(index, SignalTreeModel::PathRole).toString().isEmpty()) {
+        return QSortFilterProxyModel::data(index, role);
+    }
+
+    /* Под отбором состояние узла - по видимым сигналам, а не по всем под ним. */
+    int total = 0;
+    int checked = 0;
+
+    countVisible(index, total, checked);
+
+    if (checked == 0) {
+        return static_cast<int>(Qt::Unchecked);
+    }
+
+    return static_cast<int>(checked == total ? Qt::Checked : Qt::PartiallyChecked);
+}
+
+bool SignalFilterModel::setData(const QModelIndex &index, const QVariant &value, const int role)
+{
+    auto *model = qobject_cast<SignalTreeModel *>(sourceModel());
+
+    if (role != Qt::CheckStateRole || m_words.isEmpty() || !model || !index.isValid()
+        || index.column() != SignalTreeModel::ColName
+        || !QSortFilterProxyModel::data(index, SignalTreeModel::PathRole).toString().isEmpty()) {
+        return QSortFilterProxyModel::setData(index, value, role);
+    }
+
+    int total = 0;
+    int checked = 0;
+    QStringList paths;
+    QSet<QString> seen;
+
+    countVisible(index, total, checked);
+    collectPaths(index, paths, seen);
+    model->toggleSignals(paths, checked != total);
+
+    return true;
+}
+
 void SignalFilterModel::setQuery(const QString &query)
 {
     m_words = query.simplified().split(QLatin1Char(' '));
     m_words.removeAll(QString());
 
     invalidateFilter();
+
+    /* Видимые сигналы под узлами изменились, а сами узлы остались: их галочки надо перерисовать. */
+    notifyNodeStates(QModelIndex());
 }
 
 void SignalFilterModel::collectPaths(const QModelIndex &index, QStringList &out, QSet<QString> &seen) const

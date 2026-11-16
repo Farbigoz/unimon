@@ -34,7 +34,22 @@ constexpr int kLabelGapPx = 24; // зазор между подписями: з�
 
 /* Единиц у полосы прокрутки по времени: время в мкс в int не помещается, переводим через масштаб. */
 constexpr int kScrollUnits = 1000000000;
-constexpr int kFrameMs = 40;
+
+/*
+ * Кадр при слежении: около 60 в секунду, таймер точный. Грубый таймер Windows с
+ * шагом 15.6 мс давал при 40 мс кадры через 31 и 47 мс, и окно ехало рывками
+ * разной длины; при 25 кадрах в секунду и сами рывки были по 4 пикселя.
+ */
+constexpr int kFrameMs = 16;
+
+/* Окно стоит, а данные идут: дорисовываем каждый третий кадр, 20 раз в секунду хватает. */
+constexpr int kIdleFrameDivider = 3;
+
+/* Перестановка лучей: с какого сдвига по вертикали луч считается взятым, и автопрокрутка у краёв. */
+constexpr int kRowDragPx = 4;
+constexpr int kAutoScrollMs = 30;
+constexpr int kAutoScrollZone = 20;
+const QColor kDropLine(0xff, 0xff, 0xff);
 
 constexpr TimeUs kMinSpan = 100;
 constexpr TimeUs kMaxSpan = TimeUs(7) * 24 * 3600 * 1000000;
@@ -142,6 +157,123 @@ QString formatFrequency(const TimeUs period)
     return QStringLiteral("%1 Гц").arg(hz, 0, 'g', 3);
 }
 
+/*
+ * timeToX для циклов по отрезкам луча: геометрия считается один раз, а не на
+ * каждый отсчёт. Те же формула, пределы и округление до пикселя.
+ */
+class XMap
+{
+public:
+    XMap(const QRect &plot, const TimeUs start, const TimeUs span)
+        : m_start(start), m_left(plot.left()), m_scale(static_cast<double>(plot.width()) / static_cast<double>(span)),
+          m_lo(plot.left() - 16.0), m_hi(plot.right() + 16.0)
+    {
+    }
+
+    int operator()(const TimeUs t) const
+    {
+        const double x = m_left + static_cast<double>(t - m_start) * m_scale;
+
+        return static_cast<int>(std::lround(qBound(m_lo, x, m_hi)));
+    }
+
+private:
+    TimeUs m_start;
+    double m_left;
+    double m_scale;
+    double m_lo;
+    double m_hi;
+};
+
+/* Прямоугольник в список; вплотную или внахлёст к последнему той же высоты - сливается с ним. */
+void appendMerged(QVector<QRect> &rects, const QRect &rect)
+{
+    if (!rects.isEmpty()) {
+        QRect &last = rects.last();
+
+        if (last.top() == rect.top() && last.height() == rect.height() && rect.left() <= last.right() + 1
+            && rect.right() >= last.left()) {
+            last.setRight(qMax(last.right(), rect.right()));
+            return;
+        }
+    }
+
+    rects.append(rect);
+}
+
+/* Заливка списка прямоугольников одним вызовом; перо и кисть рисовальщика остаются прежними. */
+void fillRects(QPainter &p, const QVector<QRect> &rects, const QBrush &brush)
+{
+    if (rects.isEmpty()) {
+        return;
+    }
+
+    const QPen pen = p.pen();
+    const QBrush old = p.brush();
+
+    p.setPen(Qt::NoPen);
+    p.setBrush(brush);
+    p.drawRects(rects);
+    p.setPen(pen);
+    p.setBrush(old);
+}
+
+/*
+ * Одна строка текста по вертикальному центру rect от его левого края (или до правого,
+ * если задана ширина текста advance). drawText с прямоугольником и выравниванием
+ * заново раскладывает строку на каждый вызов и на кадр с двадцатью лучами стоил
+ * миллисекунды; по точке базовой линии - то же место, в разы дешевле.
+ */
+void drawTextLine(QPainter &p, const QFontMetrics &fm, const QRect &rect, const QString &text, const int advance = -1)
+{
+    const int y = rect.top() + (rect.height() - fm.height()) / 2 + fm.ascent();
+    const int x = (advance < 0) ? rect.left() : rect.right() + 1 - advance;
+
+    p.drawText(x, y, text);
+}
+
+/*
+ * Длительность для надписи масштаба: до трёх значащих цифр в самой крупной единице,
+ * в которой выходит не меньше единицы, - "500 мкс", "20 мс", "1.5 мин", "12 ч".
+ * У formatDuration минуты и часы пишутся как "1:30", а для масштаба нужны единицы.
+ */
+QString formatScaleDuration(const TimeUs us)
+{
+    struct Unit {
+        TimeUs size;
+        const char *name;
+    };
+
+    static const Unit units[] = {
+        {TimeUs(3600) * 1000000, "ч"}, {TimeUs(60) * 1000000, "мин"}, {1000000, "с"}, {1000, "мс"}, {1, "мкс"},
+    };
+
+    for (const Unit &unit : units) {
+        if (us < unit.size && unit.size > 1) {
+            continue;
+        }
+
+        const double value = static_cast<double>(us) / static_cast<double>(unit.size);
+        const int decimals = value >= 100.0 ? 0 : (value >= 10.0 ? 1 : 2);
+        QString text = QString::number(value, 'f', decimals);
+
+        /* Незначащие нули дроби не пишем: "2 с", а не "2.00 с". */
+        if (text.contains(QLatin1Char('.'))) {
+            while (text.endsWith(QLatin1Char('0'))) {
+                text.chop(1);
+            }
+
+            if (text.endsWith(QLatin1Char('.'))) {
+                text.chop(1);
+            }
+        }
+
+        return text + QLatin1Char(' ') + QString::fromUtf8(unit.name);
+    }
+
+    return QString();
+}
+
 } // namespace
 
 QColor stateValueColor(const qint64 value)
@@ -194,18 +326,42 @@ WaveformView::WaveformView(Registry *registry, QWidget *parent) : QWidget(parent
     /* Данные приходят сами по себе, реестр о каждом отсчёте не сообщает: перерисовываемся по таймеру. */
     auto *timer = new QTimer(this);
 
+    timer->setTimerType(Qt::PreciseTimer);
     connect(timer, &QTimer::timeout, this, &WaveformView::tick);
     timer->start(kFrameMs);
+
+    m_autoScroll = new QTimer(this);
+    m_autoScroll->setInterval(kAutoScrollMs);
+    connect(m_autoScroll, &QTimer::timeout, this, &WaveformView::autoScrollRows);
 
     followTo(m_registry->now());
     updateScrollBar();
     updateHScroll();
+    m_scale = scaleText();
 }
 
 void WaveformView::followTo(const TimeUs now)
 {
+    TimeUs start = now - m_viewSpan;
+
+    /*
+     * Пока часы идут, начало окна кратно длительности пикселя (с округлением до
+     * микросекунды): от кадра к кадру картинка сдвигается на целое число пикселей,
+     * и все края сдвигаются одинаково. Без этого каждый край округлялся до пикселя
+     * сам по себе, и соседние края то сходились, то расходились на пиксель.
+     * Остановленные часы - другое дело: правый край стоит ровно на остановке.
+     * Мельче микросекунды на пиксель квантовать нечем.
+     */
+    if (m_registry->clockRunning()) {
+        const double pixel = static_cast<double>(m_viewSpan) / plotRect().width();
+
+        if (pixel >= 1.0) {
+            start = static_cast<TimeUs>(std::llround(std::floor(static_cast<double>(start) / pixel) * pixel));
+        }
+    }
+
     /* Левее нуля данных нет: в начале захвата окно стоит и заполняется слева направо. */
-    m_viewStart = qMax<TimeUs>(0, now - m_viewSpan);
+    m_viewStart = qMax<TimeUs>(0, start);
 }
 
 void WaveformView::onAboutToReset()
@@ -259,8 +415,13 @@ void WaveformView::tick()
         /*
          * Окно стоит, но данные идут. Запас после последнего изменения нужен,
          * чтобы дорисовать, как замолчавшее устройство перестаёт считаться живым.
+         * Плавность тут не нужна: картинка не едет, новые данные лишь дописываются.
+         * При стоящих часах сюда попадает только кадр с изменением, его не пропускаем.
          */
-        update();
+        if (!m_registry->clockRunning() || ++m_idleFrames >= kIdleFrameDivider) {
+            m_idleFrames = 0;
+            update();
+        }
     }
 
     /* После followTo: диапазон полосы растёт вместе с захватом, и окно к этому моменту уже на месте. */
@@ -306,6 +467,8 @@ void WaveformView::addSignals(const QStringList &paths, int row)
     }
 
     if (changed) {
+        /* Номера строк сдвинулись: взятый за имя луч уже не тот. */
+        cancelRowDrag();
         updateScrollBar();
         update();
         emit tracesChanged();
@@ -318,6 +481,7 @@ void WaveformView::removeTrace(const int row)
         return;
     }
 
+    cancelRowDrag();
     m_traces.remove(row);
 
     /* Убрали луч выше выбранного - выбор едет вместе со своим лучом; убрали сам выбранный - выбран следующий. */
@@ -347,6 +511,7 @@ void WaveformView::clearTraces()
         return;
     }
 
+    cancelRowDrag();
     m_traces.clear();
     m_selected = -1;
     updateScrollBar();
@@ -414,6 +579,7 @@ void WaveformView::setTraceConfigs(const QVector<TraceConfig> &configs)
         }
     }
 
+    cancelRowDrag();
     m_traces = traces;
     m_nextColor = nextColor;
     m_selected = -1;
@@ -456,6 +622,7 @@ void WaveformView::setWallClock(const bool on)
 
     m_wallClock = on;
     updateStatus();
+    updateScale();
     update();
 }
 
@@ -482,6 +649,7 @@ void WaveformView::setView(const TimeUs start, const TimeUs span)
     m_viewStart = start;
     m_viewSpan = qBound(kMinSpan, span, kMaxSpan);
     updateHScroll();
+    updateScale();
     update();
 }
 
@@ -494,6 +662,7 @@ void WaveformView::setViewSpan(const TimeUs span)
     }
 
     updateHScroll();
+    updateScale();
     update();
 }
 
@@ -521,6 +690,7 @@ void WaveformView::zoomAround(const TimeUs anchor, const double factor)
     }
 
     updateHScroll();
+    updateScale();
     update();
 }
 
@@ -971,6 +1141,29 @@ QStringList WaveformView::majorTickLabels() const
     return labels;
 }
 
+QString WaveformView::scaleText() const
+{
+    const RulerScale scale = rulerScale();
+    const QString window = QStringLiteral("окно %1").arg(formatScaleDuration(m_viewSpan));
+
+    /* Деления не рисуются (график в несколько пикселей): цену деления назвать нельзя. */
+    if (!scale.valid) {
+        return window;
+    }
+
+    return QStringLiteral("%1/дел · %2").arg(formatScaleDuration(scale.ticks.majorStep), window);
+}
+
+void WaveformView::updateScale()
+{
+    const QString text = scaleText();
+
+    if (text != m_scale) {
+        m_scale = text;
+        emit scaleChanged(text);
+    }
+}
+
 QString WaveformView::wallDate(const TimeUs t) const
 {
     const qint64 ms = m_registry->originWallMs() + floorTo(t, 1000) / 1000;
@@ -1087,6 +1280,16 @@ void WaveformView::paintEvent(QPaintEvent *)
     p.setPen(kGrid);
     p.drawLine(kNameWidth - 1, 0, kNameWidth - 1, height());
     p.drawLine(0, kRuler - 1, width(), kRuler - 1);
+
+    /* Место, куда встанет перетаскиваемый луч: линия между лучами во всю ширину. */
+    if (m_rowDragActive && m_rowDropIndex >= 0) {
+        const int y = qBound(kRuler, insertionY(m_rowDropIndex), plot.bottom());
+
+        p.fillRect(0, y - 1, plot.right() + 1, 3, kDropLine);
+    }
+
+    /* Начало захвата по часам ПК может появиться само: цена деления реального времени тогда другая. */
+    updateScale();
 }
 
 void WaveformView::drawRuler(QPainter &p, const QRect &plot)
@@ -1180,7 +1383,7 @@ QString WaveformView::traceValueText(const int row)
 
 void WaveformView::drawRow(QPainter &p, const int row, const QRect &plot, const TimeUs now)
 {
-    const Trace &trace = m_traces[row];
+    Trace &trace = m_traces[row];
     const int top = rowTop(row);
     const int h = rowHeight(trace);
 
@@ -1236,7 +1439,6 @@ void WaveformView::drawRow(QPainter &p, const int row, const QRect &plot, const 
             drawState(p, r, color, s);
             break;
         }
-
         p.restore();
 
         valueText = valueLabel(s, spans, reader);
@@ -1245,20 +1447,33 @@ void WaveformView::drawRow(QPainter &p, const int row, const QRect &plot, const 
     }
 
     const QFontMetrics fm(p.font());
-    const int valueWidth = qMin(fm.horizontalAdvance(valueText), kNameWidth / 2);
+    const int valueAdvance = fm.horizontalAdvance(valueText);
+    const int valueWidth = qMin(valueAdvance, kNameWidth / 2);
     const QRect nameRect(8, top, kNameWidth - 24 - valueWidth, kRowHeight);
+    const QRect valueRect(kNameWidth - 8 - valueWidth, top, valueWidth, kRowHeight);
+
+    /* Имя меняется редко, а укорачивание - та же раскладка текста: пересчитываем, только если сменилась ширина. */
+    if (trace.elidedWidth != nameRect.width()) {
+        trace.elidedWidth = nameRect.width();
+        trace.elidedName = fm.elidedText(trace.path, Qt::ElideLeft, nameRect.width());
+    }
 
     p.setPen(trace.signal >= 0 ? color : kDim);
-    p.drawText(nameRect, Qt::AlignVCenter | Qt::AlignLeft, fm.elidedText(trace.path, Qt::ElideLeft, nameRect.width()));
+    drawTextLine(p, fm, nameRect, trace.elidedName);
 
     p.setPen(trace.signal >= 0 ? kText : kDim);
-    p.drawText(QRect(kNameWidth - 8 - valueWidth, top, valueWidth, kRowHeight), Qt::AlignVCenter | Qt::AlignRight,
-               fm.elidedText(valueText, Qt::ElideRight, valueWidth));
+
+    if (valueAdvance <= valueWidth) {
+        drawTextLine(p, fm, valueRect, valueText, valueAdvance);
+    } else {
+        const QString elided = fm.elidedText(valueText, Qt::ElideRight, valueWidth);
+
+        drawTextLine(p, fm, valueRect, elided, fm.horizontalAdvance(elided));
+    }
 
     if (!scaleText.isEmpty()) {
         p.setPen(kDim);
-        p.drawText(QRect(8, top + kRowHeight - 4, kNameWidth - 16, h - kRowHeight), Qt::AlignTop | Qt::AlignLeft,
-                   scaleText);
+        p.drawText(8, top + kRowHeight - 4 + fm.ascent(), fm.elidedText(scaleText, Qt::ElideRight, kNameWidth - 16));
     }
 
     p.setPen(kGrid);
@@ -1277,33 +1492,52 @@ void WaveformView::drawBit(QPainter &p, const QRect &r, const QColor &color)
 
     fill.setAlpha(55);
     dense.setAlpha(150);
-    p.setPen(color);
+
+    const XMap xOf(plotRect(), m_viewStart, m_viewSpan);
+
+    /*
+     * Плашки, линии и заливки копятся и рисуются по одному вызову на вид: вызов на
+     * пиксель стоил больше всего кадра. Порядок меняется лишь там, где линия
+     * касается чужой заливки, - линия теперь всегда сверху.
+     */
+    QVector<QRect> &highs = m_rects;
+    QVector<QRect> &plates = m_plates;
+    QVector<QLine> &lines = m_lines;
+
+    highs.clear();
+    plates.clear();
+    lines.clear();
 
     for (const TraceRun &run : m_runs) {
-        const int x0 = static_cast<int>(std::lround(timeToX(run.start)));
-        const int x1 = qMax(x0 + 1, static_cast<int>(std::lround(timeToX(run.end))));
+        const int x0 = xOf(run.start);
+        const int x1 = qMax(x0 + 1, xOf(run.end));
         const bool joined = havePrev && prevEnd == run.start;
         int y = (run.last != 0) ? yHigh : yLow;
 
         if (run.samples == 1) {
             if (run.first != 0) {
-                p.fillRect(x0, yHigh, x1 - x0, yLow - yHigh, fill);
+                highs.append(QRect(x0, yHigh, x1 - x0, yLow - yHigh));
             }
 
             if (joined && prevY != y) {
-                p.drawLine(x0, prevY, x0, y);
+                lines.append(QLine(x0, prevY, x0, y));
             }
 
-            p.drawLine(x0, y, x1, y);
+            lines.append(QLine(x0, y, x1, y));
         } else {
-            /* Переключений больше, чем пикселей: сплошная плашка. */
-            p.fillRect(x0, yHigh, x1 - x0, yLow - yHigh + 1, dense);
+            /* Переключений больше, чем пикселей: сплошная плашка; соседние плашки сливаются в одну. */
+            appendMerged(plates, QRect(x0, yHigh, x1 - x0, yLow - yHigh + 1));
         }
 
         havePrev = true;
         prevEnd = run.end;
         prevY = y;
     }
+
+    fillRects(p, highs, fill);
+    fillRects(p, plates, dense);
+    p.setPen(color);
+    p.drawLines(lines);
 }
 
 void WaveformView::drawState(QPainter &p, const QRect &r, const QColor &color, const SignalInfo &signal)
@@ -1314,18 +1548,35 @@ void WaveformView::drawState(QPainter &p, const QRect &r, const QColor &color, c
 
     /* У enum и строк цвет даёт значение, чтобы одно состояние одинаково читалось на всех лучах. */
     const bool byValue = signal.kind == ValueKind::Enum || signal.kind == ValueKind::Text;
+    const XMap xOf(plotRect(), m_viewStart, m_viewSpan);
+    const QBrush denseBrush(color, Qt::Dense4Pattern);
+
+    /* Плотные отрезки идут подряд: копятся в одну штриховку и рисуются перед следующей полосой, порядок не меняется. */
+    QVector<QRect> &dense = m_plates;
+
+    dense.clear();
 
     for (const TraceRun &run : m_runs) {
-        const int x0 = static_cast<int>(std::lround(timeToX(run.start)));
-        const int x1 = qMax(x0 + 1, static_cast<int>(std::lround(timeToX(run.end))));
+        const int x0 = xOf(run.start);
+        const int x1 = qMax(x0 + 1, xOf(run.end));
         const QRect box(x0, y0, x1 - x0, boxHeight);
 
         if (run.samples > 1) {
-            p.fillRect(box, QBrush(color, Qt::Dense4Pattern));
+            appendMerged(dense, box);
             continue;
         }
 
+        fillRects(p, dense, denseBrush);
+        dense.clear();
+
         const QColor boxColor = byValue ? stateValueColor(stateColorKey(signal, run.first)) : color;
+
+        /* Полоса в пиксель шириной - это одна рамка без нутра: закрашиваем её сразу, без рамки поверх заливки. */
+        if (box.width() <= 1) {
+            p.fillRect(x0, y0, 2, boxHeight + 1, boxColor);
+            continue;
+        }
+
         QColor fill = boxColor;
 
         fill.setAlpha(45);
@@ -1337,13 +1588,19 @@ void WaveformView::drawState(QPainter &p, const QRect &r, const QColor &color, c
 
         if (label.width() >= 9) {
             const QString text = shortValue(signal, run.first);
+            const int advance = fm.horizontalAdvance(text);
 
             p.setPen(kText);
-            p.drawText(label, Qt::AlignVCenter | Qt::AlignLeft | Qt::TextSingleLine,
-                       fm.horizontalAdvance(text) <= label.width() ? text
-                                                                   : fm.elidedText(text, Qt::ElideRight, label.width()));
+
+            if (advance <= label.width()) {
+                drawTextLine(p, fm, label, text);
+            } else {
+                drawTextLine(p, fm, label, fm.elidedText(text, Qt::ElideRight, label.width()));
+            }
         }
     }
+
+    fillRects(p, dense, denseBrush);
 }
 
 void WaveformView::drawAnalog(QPainter &p, const QRect &r, const QColor &color, const SignalInfo &signal,
@@ -1405,12 +1662,21 @@ void WaveformView::drawAnalog(QPainter &p, const QRect &r, const QColor &color, 
     bool havePrev = false;
     TimeUs prevEnd = 0;
     int prevY = 0;
+    const XMap xOf(plotRect(), m_viewStart, m_viewSpan);
 
-    p.setPen(color);
+    /*
+     * Всё одного цвета и непрозрачное, порядок не важен: линии и столбики копятся и
+     * рисуются двумя вызовами. По вызову на пиксель обходилось заметно дороже.
+     */
+    QVector<QLine> &lines = m_lines;
+    QVector<QRect> &bars = m_rects;
+
+    lines.clear();
+    bars.clear();
 
     for (const TraceRun &run : m_runs) {
-        const int x0 = static_cast<int>(std::lround(timeToX(run.start)));
-        const int x1 = qMax(x0 + 1, static_cast<int>(std::lround(timeToX(run.end))));
+        const int x0 = xOf(run.start);
+        const int x1 = qMax(x0 + 1, xOf(run.end));
         const bool joined = havePrev && prevEnd == run.start;
         int yFirst = 0;
         int yLast = 0;
@@ -1419,10 +1685,10 @@ void WaveformView::drawAnalog(QPainter &p, const QRect &r, const QColor &color, 
         if (run.samples == 1) {
             if (yOf(Registry::toNumber(signal, run.first), yFirst)) {
                 if (joined && prevY != yFirst) {
-                    p.drawLine(x0, prevY, x0, yFirst);
+                    lines.append(QLine(x0, prevY, x0, yFirst));
                 }
 
-                p.drawLine(x0, yFirst, x1, yFirst);
+                lines.append(QLine(x0, yFirst, x1, yFirst));
                 prevY = yFirst;
                 drawn = true;
             }
@@ -1438,10 +1704,10 @@ void WaveformView::drawAnalog(QPainter &p, const QRect &r, const QColor &color, 
                 const int yBottom = qMax(okA ? yA : yB, okB ? yB : yA);
 
                 if (joined && yOf(Registry::toNumber(signal, run.first), yFirst)) {
-                    p.drawLine(x0, prevY, x0, yFirst);
+                    lines.append(QLine(x0, prevY, x0, yFirst));
                 }
 
-                p.fillRect(x0, yTop, x1 - x0, yBottom - yTop + 1, color);
+                bars.append(QRect(x0, yTop, x1 - x0, yBottom - yTop + 1));
 
                 if (yOf(Registry::toNumber(signal, run.last), yLast)) {
                     prevY = yLast;
@@ -1457,6 +1723,10 @@ void WaveformView::drawAnalog(QPainter &p, const QRect &r, const QColor &color, 
         havePrev = drawn;
         prevEnd = run.end;
     }
+
+    fillRects(p, bars, color);
+    p.setPen(color);
+    p.drawLines(lines);
 }
 
 void WaveformView::drawCursors(QPainter &p, const QRect &plot)
@@ -1510,9 +1780,27 @@ void WaveformView::drawCursors(QPainter &p, const QRect &plot)
     p.restore();
 }
 
+void WaveformView::changeEvent(QEvent *event)
+{
+    /* Другой шрифт - другие укороченные имена и, в реальном времени, другая цена деления. */
+    if (event->type() == QEvent::FontChange) {
+        for (Trace &trace : m_traces) {
+            trace.elidedWidth = -1;
+        }
+
+        updateScale();
+        update();
+    }
+
+    QWidget::changeEvent(event);
+}
+
 void WaveformView::resizeEvent(QResizeEvent *)
 {
     updateScrollBar();
+
+    /* Шаг делений подбирается по ширине графика: у другой ширины может быть другая цена деления. */
+    updateScale();
 }
 
 void WaveformView::wheelEvent(QWheelEvent *event)
@@ -1601,6 +1889,15 @@ void WaveformView::mousePressEvent(QMouseEvent *event)
         m_selected = row;
         update();
 
+        /* Нажатие только выбирает луч; взят он будет, когда указатель уйдёт по вертикали. */
+        if (event->button() == Qt::LeftButton && row >= 0) {
+            m_rowDrag = row;
+            m_rowDragActive = false;
+            m_rowDragPressY = pos.y();
+            m_rowDragY = pos.y();
+            m_rowDropIndex = -1;
+        }
+
         if (event->button() == Qt::RightButton && row >= 0) {
             /* Меню забирает мышь: отпускание кнопки, которой что-то вели, придёт уже не нам. */
             cancelDrags();
@@ -1658,8 +1955,23 @@ void WaveformView::mouseMoveEvent(QMouseEvent *event)
 
     /* Отпускание кнопки досталось не нам (меню, Alt+Tab): без нажатой кнопки перетаскивание кончилось. */
     if ((m_dragging && !(event->buttons() & Qt::LeftButton))
-        || (m_dragCursor >= 0 && !(event->buttons() & m_dragCursorButton))) {
+        || (m_dragCursor >= 0 && !(event->buttons() & m_dragCursorButton))
+        || (m_rowDrag >= 0 && !(event->buttons() & Qt::LeftButton))) {
         cancelDrags();
+    }
+
+    /* Луч держат за имя: окно, курсоры и время под указателем не трогаем. */
+    if (m_rowDrag >= 0) {
+        if (!m_rowDragActive && qAbs(pos.y() - m_rowDragPressY) > kRowDragPx) {
+            m_rowDragActive = true;
+            setCursor(Qt::ClosedHandCursor);
+        }
+
+        if (m_rowDragActive) {
+            moveRowDrag(pos.y());
+        }
+
+        return;
     }
 
     if (m_dragCursor >= 0) {
@@ -1711,6 +2023,18 @@ void WaveformView::mouseMoveEvent(QMouseEvent *event)
 
 void WaveformView::mouseReleaseEvent(QMouseEvent *event)
 {
+    if (m_rowDrag >= 0 && event->button() == Qt::LeftButton) {
+        /* Отпускание без движения - обычный щелчок: луч уже выбран нажатием. */
+        if (m_rowDragActive) {
+            moveRowDrag(eventPos(event).y());
+            finishRowDrag();
+        } else {
+            cancelRowDrag();
+        }
+
+        return;
+    }
+
     if (m_dragCursor >= 0 && event->button() == m_dragCursorButton) {
         m_dragCursor = -1;
         m_dragCursorButton = Qt::NoButton;
@@ -1736,6 +2060,122 @@ void WaveformView::cancelDrags()
     m_dragMoved = false;
     m_dragCursor = -1;
     m_dragCursorButton = Qt::NoButton;
+    cancelRowDrag();
+}
+
+int WaveformView::insertionAt(const int y) const
+{
+    /* Ближайший к указателю промежуток между лучами: верхняя половина луча - перед ним, нижняя - после. */
+    int top = rowTop(0);
+
+    for (int i = 0; i < m_traces.size(); i++) {
+        const int h = rowHeight(m_traces[i]);
+
+        if (y < top + h / 2) {
+            return i;
+        }
+
+        top += h;
+    }
+
+    return m_traces.size();
+}
+
+int WaveformView::insertionY(const int index) const
+{
+    /* Граница между лучами: верх луча index, а для конца списка - низ последнего. */
+    if (index < m_traces.size()) {
+        return rowTop(index);
+    }
+
+    return m_traces.isEmpty() ? kRuler : rowTop(m_traces.size() - 1) + rowHeight(m_traces.last());
+}
+
+void WaveformView::moveRowDrag(const int y)
+{
+    const QRect plot = plotRect();
+
+    m_rowDragY = y;
+    m_rowDropIndex = insertionAt(y);
+
+    /* Указатель у верхнего или нижнего края списка: список едет сам, пока его там держат. */
+    const bool nearEdge = (y < plot.top() + kAutoScrollZone && m_scroll->value() > m_scroll->minimum())
+                          || (y > plot.bottom() - kAutoScrollZone && m_scroll->value() < m_scroll->maximum());
+
+    if (nearEdge && !m_autoScroll->isActive()) {
+        m_autoScroll->start();
+    } else if (!nearEdge) {
+        m_autoScroll->stop();
+    }
+
+    update();
+}
+
+void WaveformView::autoScrollRows()
+{
+    if (!m_rowDragActive) {
+        m_autoScroll->stop();
+        return;
+    }
+
+    const QRect plot = plotRect();
+    const int above = plot.top() + kAutoScrollZone - m_rowDragY;
+    const int below = m_rowDragY - (plot.bottom() - kAutoScrollZone);
+
+    /* Чем дальше за край зоны, тем быстрее: от пары пикселей до полутора строк за шаг. */
+    if (above > 0) {
+        m_scroll->setValue(m_scroll->value() - qBound(2, above, 40));
+    } else if (below > 0) {
+        m_scroll->setValue(m_scroll->value() + qBound(2, below, 40));
+    }
+
+    /* Под неподвижным указателем проехали другие лучи: место вставки пересчитываем. */
+    moveRowDrag(m_rowDragY);
+}
+
+void WaveformView::finishRowDrag()
+{
+    const int from = m_rowDrag;
+    int to = m_rowDropIndex;
+
+    cancelRowDrag();
+
+    if (from < 0 || from >= m_traces.size() || to < 0) {
+        return;
+    }
+
+    /* Место вставки считалось при луче на старом месте: если он уходит вниз, после изъятия всё сдвигается на одну строку. */
+    if (to > from) {
+        to--;
+    }
+
+    if (to == from) {
+        return;
+    }
+
+    /* Луч переезжает вместе со своим цветом и видом: цвет закреплён за лучом, а не за строкой. */
+    const Trace trace = m_traces[from];
+
+    m_traces.remove(from);
+    m_traces.insert(to, trace);
+    m_selected = to;
+    update();
+    emit tracesChanged();
+}
+
+void WaveformView::cancelRowDrag()
+{
+    const bool wasActive = m_rowDragActive;
+
+    m_rowDrag = -1;
+    m_rowDragActive = false;
+    m_rowDropIndex = -1;
+    m_autoScroll->stop();
+
+    if (wasActive) {
+        unsetCursor();
+        update();
+    }
 }
 
 void WaveformView::focusOutEvent(QFocusEvent *event)
@@ -1754,6 +2194,12 @@ void WaveformView::leaveEvent(QEvent *)
 
 void WaveformView::keyPressEvent(QKeyEvent *event)
 {
+    /* Esc отменяет перестановку: луч остаётся на месте и до отпускания кнопки уже не берётся. */
+    if (event->key() == Qt::Key_Escape && m_rowDrag >= 0) {
+        cancelRowDrag();
+        return;
+    }
+
     if (event->key() == Qt::Key_Delete && m_selected >= 0) {
         removeTrace(m_selected);
         return;

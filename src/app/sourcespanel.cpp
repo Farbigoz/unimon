@@ -1,17 +1,22 @@
 #include "app/sourcespanel.h"
 
 #include "app/engine.h"
+#include "app/icons.h"
 #include "io/adapterwatcher.h"
 
+#include <QAction>
+#include <QCheckBox>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QListWidget>
-#include <QPushButton>
 #include <QScrollBar>
 #include <QSignalBlocker>
 #include <QSpinBox>
+#include <QToolButton>
 #include <QVBoxLayout>
+
+#include <utility>
 
 namespace um {
 
@@ -19,15 +24,40 @@ namespace {
 
 constexpr int kDefaultPort = 12345;
 
-QLabel *makeStatusLabel()
+/*
+ * Одна строка, которая панель не раздвигает: длинный текст обрезается
+ * многоточием, а целиком виден в подсказке. Обычная надпись минимальной
+ * шириной берёт ширину своего текста.
+ */
+class ElidedLabel : public QLabel
 {
-    auto *label = new QLabel;
+public:
+    explicit ElidedLabel(QWidget *parent = nullptr) : QLabel(parent)
+    {
+        setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    }
 
-    label->setWordWrap(true);
-    label->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    void setFullText(const QString &text)
+    {
+        m_full = text;
+        setToolTip(text);
+        elide();
+    }
 
-    return label;
-}
+    QSize minimumSizeHint() const override { return QSize(0, QLabel::minimumSizeHint().height()); }
+
+protected:
+    void resizeEvent(QResizeEvent *event) override
+    {
+        QLabel::resizeEvent(event);
+        elide();
+    }
+
+private:
+    void elide() { setText(fontMetrics().elidedText(m_full, Qt::ElideRight, qMax(0, width() - 2 * margin() - 2))); }
+
+    QString m_full;
+};
 
 } // namespace
 
@@ -35,8 +65,44 @@ SourcesPanel::SourcesPanel(Engine *engine, QWidget *parent) : QWidget(parent), m
 {
     auto *layout = new QVBoxLayout(this);
 
+    m_start = new QAction(icon(Icon::Start, palette()), QStringLiteral("Старт"), this);
+    m_stop = new QAction(icon(Icon::Stop, palette()), QStringLiteral("Стоп"), this);
+    m_start->setObjectName(QStringLiteral("startAction"));
+    m_stop->setObjectName(QStringLiteral("stopAction"));
+    m_start->setShortcut(QKeySequence(Qt::Key_F5));
+    m_stop->setShortcut(QKeySequence(Qt::SHIFT | Qt::Key_F5));
+    m_start->setToolTip(QStringLiteral("Старт (F5)\nНачать приём с отмеченных источников"));
+    m_stop->setToolTip(QStringLiteral("Стоп (Shift+F5)\nОстановить приём; принятое остаётся на графиках"));
+
+    auto *buttons = new QHBoxLayout;
+
+    for (QAction *action : {m_start, m_stop}) {
+        auto *button = new QToolButton;
+
+        button->setDefaultAction(action);
+        button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        buttons->addWidget(button);
+    }
+
+    buttons->addStretch(1);
+    layout->addLayout(buttons);
+
+    auto *status = new ElidedLabel;
+
+    m_status = status;
+    m_status->setObjectName(QStringLiteral("sourcesStatus"));
+    layout->addWidget(m_status);
+
+    auto *box = new QGroupBox(QStringLiteral("Что принимать"));
+    auto *boxLayout = new QVBoxLayout(box);
+
     /* Порт общий: по нему слушает сокет и по нему же отбираются датаграммы из кольца HSR. */
-    auto *portRow = new QHBoxLayout;
+    auto *udpRow = new QHBoxLayout;
+
+    m_udp = new QCheckBox(QStringLiteral("UDP-сокет, порт"));
+    m_udp->setObjectName(QStringLiteral("udpEnabled"));
+    m_udp->setChecked(true);
+    m_udp->setToolTip(QStringLiteral("Слушать порт на этом компьютере"));
 
     m_port = new QSpinBox;
     m_port->setObjectName(QStringLiteral("udpPort"));
@@ -45,57 +111,33 @@ SourcesPanel::SourcesPanel(Engine *engine, QWidget *parent) : QWidget(parent), m
 
     /* Порт применяется, когда ввод закончен, а не на каждой набранной цифре. */
     m_port->setKeyboardTracking(false);
-    portRow->addWidget(new QLabel(QStringLiteral("Порт UDP:")));
-    portRow->addWidget(m_port, 1);
-    layout->addLayout(portRow);
+    udpRow->addWidget(m_udp);
+    udpRow->addWidget(m_port, 1);
+    boxLayout->addLayout(udpRow);
 
-    auto *udpBox = new QGroupBox(QStringLiteral("UDP"));
-    auto *udpLayout = new QVBoxLayout(udpBox);
-
-    m_udpButton = new QPushButton(QStringLiteral("Слушать"));
-    m_udpButton->setCheckable(true);
-    m_udpStatus = makeStatusLabel();
-    udpLayout->addWidget(m_udpButton);
-    udpLayout->addWidget(m_udpStatus);
-    layout->addWidget(udpBox);
-
-    auto *hsrBox = new QGroupBox(QStringLiteral("HSR, только приём"));
-    auto *hsrLayout = new QVBoxLayout(hsrBox);
+    boxLayout->addWidget(new QLabel(QStringLiteral("HSR, только приём, сетевые карты:")));
 
     m_adapters = new QListWidget;
     m_adapters->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_adapters->setTextElideMode(Qt::ElideRight);
-    m_hsrStatus = makeStatusLabel();
     m_adapters->setObjectName(QStringLiteral("hsrAdapters"));
     m_adapters->setMinimumHeight(70);
-    hsrLayout->addWidget(m_adapters, 1);
-    hsrLayout->addWidget(m_hsrStatus);
-    layout->addWidget(hsrBox, 1);
+    boxLayout->addWidget(m_adapters, 1);
+    layout->addWidget(box, 1);
 
-    connect(m_udpButton, &QPushButton::toggled, this, [this](const bool on) {
-        if (on && !startAllowed()) {
-            const QSignalBlocker blocker(m_udpButton);
+    connect(m_start, &QAction::triggered, this, &SourcesPanel::start);
+    connect(m_stop, &QAction::triggered, this, &SourcesPanel::stop);
 
-            m_udpButton->setChecked(false);
-        } else if (on) {
-            m_engine->startUdp(static_cast<quint16>(m_port->value()));
-        } else {
-            m_engine->stopUdp();
-        }
-    });
-
-    connect(m_port, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](const int port) {
-        m_engine->setHsrPort(static_cast<quint16>(port));
-
-        if (m_udpButton->isChecked()) {
-            m_engine->startUdp(static_cast<quint16>(port));
-        }
-    });
-
-    connect(m_adapters, &QListWidget::itemChanged, this, &SourcesPanel::onAdapterItemChanged);
+    connect(m_port, QOverload<int>::of(&QSpinBox::valueChanged), this,
+            [this](const int port) { m_engine->setHsrPort(static_cast<quint16>(port)); });
+    connect(m_udp, &QCheckBox::toggled, this, &SourcesPanel::onSelectionChanged);
+    connect(m_adapters, &QListWidget::itemChanged, this, &SourcesPanel::onSelectionChanged);
 
     connect(engine, &Engine::udpStateChanged, this, &SourcesPanel::onUdpState);
     connect(engine, &Engine::adapterStateChanged, this, &SourcesPanel::onAdapterState);
+
+    /* Приём может остановиться и сам: открыли файл захвата, выдернули карту. */
+    connect(engine, &Engine::captureChanged, this, &SourcesPanel::updateControls);
 
     m_engine->setHsrPort(kDefaultPort);
 
@@ -108,12 +150,88 @@ SourcesPanel::SourcesPanel(Engine *engine, QWidget *parent) : QWidget(parent), m
     m_watcher = new AdapterWatcher(this);
     connect(m_watcher, &AdapterWatcher::adaptersChanged, this, &SourcesPanel::applyAdapters);
     m_watcher->start();
+
+    updateControls();
 }
 
-bool SourcesPanel::startAllowed() const
+void SourcesPanel::start()
 {
-    /* Второй и следующие источники подключаются к идущему захвату и ничего не стирают. */
-    return m_engine->sourcesActive() || !m_startGuard || m_startGuard();
+    if (m_engine->sourcesActive()) {
+        return;
+    }
+
+    const auto selected = [this] {
+        QStringList ids;
+
+        for (int i = 0; i < m_adapters->count(); i++) {
+            if (m_adapters->item(i)->checkState() == Qt::Checked) {
+                ids.append(m_adapters->item(i)->data(Qt::UserRole).toString());
+            }
+        }
+
+        return ids;
+    };
+
+    if (!m_udp->isChecked() && selected().isEmpty()) {
+        const QString text = QStringLiteral("Не выбран источник: отметьте UDP-сокет или сетевую карту");
+
+        m_problems.clear();
+        setProblem(QStringLiteral("hint"), text);
+        emit message(text);
+
+        return;
+    }
+
+    /* Один вопрос на все источники: следующие подключаются к уже идущему захвату и ничего не стирают. */
+    if (m_startGuard && !m_startGuard()) {
+        return;
+    }
+
+    m_problems.clear();
+    m_engine->setHsrPort(static_cast<quint16>(m_port->value()));
+
+    if (m_udp->isChecked()) {
+        m_engine->startUdp(static_cast<quint16>(m_port->value()));
+    }
+
+    /*
+     * Вопрос выше мог крутить цикл событий, и список карт за это время мог
+     * обновиться: выбор читаем заново.
+     */
+    const QStringList ids = selected();
+
+    for (const QString &id : ids) {
+        m_engine->openAdapter(id, adapterName(id));
+    }
+
+    updateControls();
+}
+
+void SourcesPanel::stop()
+{
+    m_engine->stopSources();
+
+    m_problems.clear();
+    m_running.clear();
+    m_udpListening = false;
+    updateControls();
+}
+
+QString SourcesPanel::adapterName(const QString &id) const
+{
+    for (int i = 0; i < m_adapters->count(); i++) {
+        if (m_adapters->item(i)->data(Qt::UserRole).toString() == id) {
+            return m_adapters->item(i)->text();
+        }
+    }
+
+    return id;
+}
+
+void SourcesPanel::onSelectionChanged()
+{
+    /* Подсказка "ничего не выбрано" устарела, как только выбор изменился. */
+    setProblem(QStringLiteral("hint"), QString());
 }
 
 void SourcesPanel::applyAdapters(const QVector<NetAdapter> &adapters, const QString &error)
@@ -127,16 +245,16 @@ void SourcesPanel::applyAdapters(const QVector<NetAdapter> &adapters, const QStr
     m_known = adapters;
     m_knownError = error;
 
-    /* Уже открытые карты остаются открытыми и отмеченными. */
-    QStringList open;
-    QStringList openNames;
+    /* Отмеченные карты остаются отмеченными. */
+    QStringList marked;
+    QStringList markedNames;
 
     for (int i = 0; i < m_adapters->count(); i++) {
         const QListWidgetItem *item = m_adapters->item(i);
 
         if (item->checkState() == Qt::Checked) {
-            open.append(item->data(Qt::UserRole).toString());
-            openNames.append(item->text());
+            marked.append(item->data(Qt::UserRole).toString());
+            markedNames.append(item->text());
         }
     }
 
@@ -155,7 +273,7 @@ void SourcesPanel::applyAdapters(const QVector<NetAdapter> &adapters, const QStr
             item->setData(Qt::UserRole, a.id);
             item->setToolTip(a.description + QLatin1Char('\n') + a.id);
             item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsUserCheckable);
-            item->setCheckState(open.contains(a.id) ? Qt::Checked : Qt::Unchecked);
+            item->setCheckState(marked.contains(a.id) ? Qt::Checked : Qt::Unchecked);
         }
 
         /* Диапазон полосы прокрутки уточняется после раскладки, поэтому сначала ждём её. */
@@ -163,124 +281,118 @@ void SourcesPanel::applyAdapters(const QVector<NetAdapter> &adapters, const QStr
         bar->setValue(scroll);
     }
 
-    for (int i = 0; i < open.size(); i++) {
+    for (int i = 0; i < marked.size(); i++) {
         bool present = false;
 
         for (const NetAdapter &a : adapters) {
-            present = present || a.id == open[i];
+            present = present || a.id == marked[i];
         }
 
-        if (!present) {
-            m_engine->closeAdapter(open[i]);
-            gone.append(openNames[i]);
-        }
-    }
-
-    if (!error.isEmpty()) {
-        m_hsrStatus->setText(QStringLiteral("Захват недоступен: %1").arg(error));
-    } else if (adapters.isEmpty()) {
-        m_hsrStatus->setText(QStringLiteral("Сетевых карт не найдено"));
-    } else {
-        m_hsrStatus->clear();
-    }
-
-    if (!gone.isEmpty()) {
-        const QString note = QStringLiteral("Карта %1 отключена").arg(gone.join(QStringLiteral(", ")));
-
-        m_hsrStatus->setText(m_hsrStatus->text().isEmpty() ? note : m_hsrStatus->text() + QLatin1Char('\n') + note);
-    }
-}
-
-void SourcesPanel::onAdapterItemChanged(QListWidgetItem *item)
-{
-    const QString id = item->data(Qt::UserRole).toString();
-    const QString name = item->text();
-
-    if (item->checkState() != Qt::Checked) {
-        m_engine->closeAdapter(id);
-        return;
-    }
-
-    /*
-     * Перед включением может быть задан вопрос - окном со своим циклом событий.
-     * Пока оно открыто, список карт может обновиться, и строка item исчезнет.
-     * Поэтому галочку до ответа снимаем, а после ответа ищем строку заново.
-     */
-    {
-        const QSignalBlocker blocker(m_adapters);
-
-        item->setCheckState(Qt::Unchecked);
-    }
-
-    if (!startAllowed()) {
-        return;
-    }
-
-    for (int i = 0; i < m_adapters->count(); i++) {
-        QListWidgetItem *current = m_adapters->item(i);
-
-        if (current->data(Qt::UserRole).toString() != id) {
+        if (present) {
             continue;
         }
 
-        {
-            const QSignalBlocker blocker(m_adapters);
-
-            current->setCheckState(Qt::Checked);
+        /* Об отключении сообщаем, только если карта действительно принимала. */
+        if (m_running.contains(marked[i])) {
+            m_engine->closeAdapter(marked[i]);
+            m_running.remove(marked[i]);
+            gone.append(markedNames[i]);
         }
-
-        m_engine->openAdapter(id, name);
-        return;
     }
+
+    if (!gone.isEmpty()) {
+        m_problems.insert(QStringLiteral("gone"), QStringLiteral("Карта %1 отключена").arg(gone.join(QStringLiteral(", "))));
+    }
+
+    updateControls();
 }
 
 void SourcesPanel::onUdpState(const bool listening, const quint16 port, const QString &error)
 {
-    /* Сокет могли закрыть и не кнопкой (например, при открытии захвата из файла). */
-    {
-        const QSignalBlocker blocker(m_udpButton);
+    m_udpListening = listening;
 
-        m_udpButton->setChecked(listening);
+    if (listening) {
+        m_udpPort = port;
     }
 
-    if (listening && !error.isEmpty()) {
-        /* Сменить порт на ходу не удалось: сокет слушает прежний, возвращаем его в поле и в отбор HSR. */
-        const int wanted = m_port->value();
-        const QSignalBlocker blocker(m_port);
-
-        m_port->setValue(port);
-        m_engine->setHsrPort(port);
-        m_udpStatus->setText(QStringLiteral("Порт %1 не открыт: %2. Слушаю по-прежнему порт %3").arg(wanted).arg(error).arg(port));
-        return;
-    }
-
-    if (!error.isEmpty()) {
-        m_udpStatus->setText(QStringLiteral("Порт %1 не открыт: %2").arg(port).arg(error));
-        return;
-    }
-
-    m_udpStatus->setText(listening ? QStringLiteral("Слушаю порт %1").arg(port) : QString());
+    setProblem(QStringLiteral("udp"),
+               error.isEmpty() ? QString() : QStringLiteral("UDP %1 не открыт: %2").arg(port).arg(error));
+    updateControls();
 }
 
 void SourcesPanel::onAdapterState(const QString &id, const bool open, const QString &error)
 {
-    for (int i = 0; i < m_adapters->count(); i++) {
-        QListWidgetItem *item = m_adapters->item(i);
-
-        if (item->data(Qt::UserRole).toString() != id) {
-            continue;
-        }
-
-        const QSignalBlocker blocker(m_adapters);
-
-        item->setCheckState(open ? Qt::Checked : Qt::Unchecked);
-
-        if (!error.isEmpty()) {
-            m_hsrStatus->setText(QStringLiteral("%1: %2").arg(item->text(), error));
-        } else {
-            m_hsrStatus->clear();
-        }
+    if (open) {
+        m_running.insert(id, adapterName(id));
+    } else {
+        m_running.remove(id);
     }
+
+    setProblem(id, error.isEmpty() ? QString() : QStringLiteral("%1: %2").arg(adapterName(id), error));
+    updateControls();
+}
+
+void SourcesPanel::setProblem(const QString &key, const QString &text)
+{
+    if (text.isEmpty()) {
+        m_problems.remove(key);
+    } else {
+        m_problems.insert(key, text);
+    }
+
+    updateStatus();
+}
+
+void SourcesPanel::updateControls()
+{
+    const bool active = m_engine->sourcesActive();
+
+    m_start->setEnabled(!active);
+    m_stop->setEnabled(active);
+
+    /* Источники на ходу не переключаются: для этого приём останавливают. */
+    m_udp->setEnabled(!active);
+    m_port->setEnabled(!active);
+    m_adapters->setEnabled(!active);
+
+    updateStatus();
+}
+
+void SourcesPanel::updateStatus()
+{
+    QStringList running;
+
+    if (m_udpListening) {
+        running.append(QStringLiteral("UDP %1").arg(m_udpPort));
+    }
+
+    for (const QString &name : std::as_const(m_running)) {
+        running.append(name);
+    }
+
+    /* Ошибка списка карт - состояние самой системы (например, нет Npcap), а не итог попытки старта. */
+    const QString listError =
+        m_knownError.isEmpty() ? QString() : QStringLiteral("Захват с карт недоступен: %1").arg(m_knownError);
+    const QStringList problems = m_problems.values();
+    QStringList parts;
+
+    if (m_engine->sourcesActive() || !running.isEmpty()) {
+        /* Источник мог ответить не сразу: тогда он ещё не назван. */
+        parts.append(running.isEmpty() ? QStringLiteral("Приём: запуск…")
+                                       : QStringLiteral("Приём: ") + running.join(QStringLiteral(", ")));
+        parts.append(problems);
+    } else if (!problems.isEmpty()) {
+        parts = problems;
+    } else {
+        parts.append(QStringLiteral("Приём остановлен"));
+    }
+
+    if (!listError.isEmpty()) {
+        parts.append(listError);
+    }
+
+    m_statusText = parts.join(QStringLiteral("; "));
+    static_cast<ElidedLabel *>(m_status)->setFullText(m_statusText);
 }
 
 } // namespace um

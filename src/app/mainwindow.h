@@ -16,6 +16,7 @@
 
 #include <functional>
 
+class QAction;
 class QLabel;
 class QMenu;
 class QTabWidget;
@@ -27,6 +28,7 @@ class Engine;
 class PlotTab;
 class SignalFilterModel;
 class SignalTreeModel;
+class SourcesPanel;
 
 class MainWindow : public QMainWindow
 {
@@ -81,7 +83,7 @@ protected:
     void dropEvent(QDropEvent *event) override;
 
 private:
-    void createMenus();
+    void createMenus(SourcesPanel *sources);
     void refresh();
     void updateTitle();
     void updateChecks();
@@ -91,6 +93,8 @@ private:
     void showTreeMenu(const QPoint &pos);
     void renameTab(int index);
     PlotTab *createTab(const QString &name);
+    QString freePlotName() const;
+    void updateCaptureActions();
 
     void askOpenCapture();
     bool askSaveCapture();
@@ -108,7 +112,10 @@ private:
     QLabel *m_totals;
     QLabel *m_capture;
     QMenu *m_recentMenu = nullptr;
-    int m_plotCounter = 0;
+    QAction *m_newPlot = nullptr;
+    QAction *m_openCapture = nullptr;
+    QAction *m_saveCapture = nullptr;
+    QAction *m_clearCapture = nullptr;
 
     Session m_session;
     std::function<bool()> m_eraseConfirm;

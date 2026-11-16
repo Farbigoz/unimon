@@ -9,11 +9,17 @@
 
 #include <QComboBox>
 #include <QDateTime>
+#include <QDir>
+#include <QElapsedTimer>
 #include <QFocusEvent>
 #include <QFontMetrics>
 #include <QImage>
+#include <QLabel>
+#include <QMimeData>
 #include <QScrollBar>
 #include <QSignalSpy>
+#include <QThread>
+#include <QToolButton>
 #include <QtTest>
 
 #include <cmath>
@@ -78,6 +84,57 @@ void sendMove(QWidget &widget, const QPoint &pos, const Qt::MouseButtons buttons
                      modifiers);
 
     QApplication::sendEvent(&widget, &move);
+}
+
+/*
+ * Ожидание без событий ввода: таймеры и перерисовка идут, а события настоящей мыши
+ * остаются в очереди. Если указатель оказался над окном теста, система присылает
+ * движение без нажатой кнопки, и виджет честно решает, что отпускание досталось не
+ * ему, - перетаскивание, начатое тестом, кончается посреди ожидания.
+ */
+void waitWithoutInput(const int ms)
+{
+    QElapsedTimer timer;
+
+    timer.start();
+
+    while (timer.elapsed() < ms) {
+        QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+        QThread::msleep(2);
+    }
+}
+
+/*
+ * Цена деления так, как её должна написать надпись масштаба. Шаги шкалы круглые,
+ * поэтому единица - самая крупная, в которой шаг выходит целым.
+ */
+QString stepText(const TimeUs step)
+{
+    const TimeUs hour = TimeUs(3600) * 1000000;
+
+    if (step % hour == 0) {
+        return QStringLiteral("%1 ч").arg(step / hour);
+    }
+
+    if (step % 60000000 == 0) {
+        return QStringLiteral("%1 мин").arg(step / 60000000);
+    }
+
+    if (step % 1000000 == 0) {
+        return QStringLiteral("%1 с").arg(step / 1000000);
+    }
+
+    if (step % 1000 == 0) {
+        return QStringLiteral("%1 мс").arg(step / 1000);
+    }
+
+    return QStringLiteral("%1 мкс").arg(step);
+}
+
+/* Середина имени луча row по вертикали, при лучах обычной высоты и без прокрутки. */
+int nameY(const int row, const int offset = 10)
+{
+    return kRuler + row * 28 + offset;
 }
 
 /* Вертикальная полоса прокрутки лучей и полоса по времени. */
@@ -304,8 +361,8 @@ private slots:
 
         QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, from);
 
-        /* Кнопку держат, не двигая: слежение ещё идёт, окно едет дальше. */
-        QTest::qWait(300);
+        /* Кнопку держат, не двигая: слежение ещё идёт, окно едет дальше. Настоящая мышь сюда не вмешивается. */
+        waitWithoutInput(300);
         QVERIFY(view.follow());
         QVERIFY(view.viewStart() - start > 200000);
 
@@ -2063,6 +2120,532 @@ private slots:
         QTest::mouseClick(&view, Qt::LeftButton, Qt::NoModifier, QPoint(40, kRuler + 56 + 10));
         QCOMPARE(view.selectedTrace(), 2);
         view.grab();
+    }
+
+    void draggingNameReordersTraces()
+    {
+        ClockedRegistry registry;
+        WaveformView view(&registry);
+        const QString a = QStringLiteral("a/b/a");
+        const QString b = QStringLiteral("a/b/b");
+        const QString c = QStringLiteral("a/b/c");
+        const QString d = QStringLiteral("a/b/d");
+
+        view.addSignals({a, b, c, d});
+        view.setTraceStyle(1, TraceStyle::Bit);
+        view.resize(kNameWidth + 600, 400);
+        view.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+        QSignalSpy changed(&view, &WaveformView::tracesChanged);
+        const int colorA = view.traceColor(0);
+        const int colorB = view.traceColor(1);
+
+        /* Взяли первый луч за имя и повели вниз: до отпускания порядок прежний, указатель - "рука". */
+        QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, QPoint(40, nameY(0)));
+        QCOMPARE(view.selectedTrace(), 0);
+        sendMove(view, QPoint(40, nameY(1, 20)), Qt::LeftButton);
+        sendMove(view, QPoint(40, nameY(2, 20)), Qt::LeftButton);
+        QCOMPARE(view.tracePaths(), QStringList({a, b, c, d}));
+        QCOMPARE(view.QWidget::cursor().shape(), Qt::ClosedHandCursor);
+        QCOMPARE(changed.count(), 0);
+
+        /* Нижняя половина третьего луча: встаёт после него. */
+        QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier, QPoint(40, nameY(2, 20)));
+        QCOMPARE(view.tracePaths(), QStringList({b, c, a, d}));
+        QCOMPARE(view.selectedTrace(), 2);
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(view.QWidget::cursor().shape(), Qt::ArrowCursor);
+
+        /* Цвет и вид едут вместе с лучом. */
+        QCOMPARE(view.traceColor(2), colorA);
+        QCOMPARE(view.traceColor(0), colorB);
+        QCOMPARE(view.traceStyle(0), TraceStyle::Bit);
+
+        /* Последний - на самый верх: верхняя половина первого луча. */
+        QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, QPoint(40, nameY(3)));
+        sendMove(view, QPoint(40, nameY(1)), Qt::LeftButton);
+        sendMove(view, QPoint(40, nameY(0, 3)), Qt::LeftButton);
+        QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier, QPoint(40, nameY(0, 3)));
+        QCOMPARE(view.tracePaths(), QStringList({d, b, c, a}));
+        QCOMPARE(view.selectedTrace(), 0);
+        QCOMPARE(changed.count(), 2);
+
+        /* Ниже всех лучей - в конец; указатель может уйти и в область графика. */
+        QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, QPoint(40, nameY(1)));
+        sendMove(view, QPoint(kNameWidth + 300, nameY(4, 20)), Qt::LeftButton);
+        QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier, QPoint(kNameWidth + 300, nameY(4, 20)));
+        QCOMPARE(view.tracePaths(), QStringList({d, c, a, b}));
+        QCOMPARE(view.selectedTrace(), 3);
+        QCOMPARE(changed.count(), 3);
+
+        /* Отпустили на прежнем месте: ничего не изменилось и сообщать не о чем. */
+        QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, QPoint(40, nameY(1)));
+        sendMove(view, QPoint(40, nameY(1, 20)), Qt::LeftButton);
+        QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier, QPoint(40, nameY(1, 20)));
+        QCOMPARE(view.tracePaths(), QStringList({d, c, a, b}));
+        QCOMPARE(view.selectedTrace(), 1);
+        QCOMPARE(changed.count(), 3);
+    }
+
+    void rowDragIsCancelledByEscapeFocusLossAndLostRelease()
+    {
+        ClockedRegistry registry;
+        WaveformView view(&registry);
+        const QStringList paths = {QStringLiteral("a/b/a"), QStringLiteral("a/b/b"), QStringLiteral("a/b/c")};
+
+        view.addSignals(paths);
+        view.resize(kNameWidth + 600, 400);
+        view.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+        QSignalSpy changed(&view, &WaveformView::tracesChanged);
+
+        /* Esc: луч остаётся на месте, и дальнейшее движение с той же кнопкой его уже не берёт. */
+        QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, QPoint(40, nameY(0)));
+        sendMove(view, QPoint(40, nameY(2, 20)), Qt::LeftButton);
+        QTest::keyClick(&view, Qt::Key_Escape);
+        QCOMPARE(view.QWidget::cursor().shape(), Qt::ArrowCursor);
+        sendMove(view, QPoint(40, nameY(2, 22)), Qt::LeftButton);
+        QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier, QPoint(40, nameY(2, 22)));
+        QCOMPARE(view.tracePaths(), paths);
+        QCOMPARE(view.selectedTrace(), 0);
+
+        /* Потеря фокуса. */
+        QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, QPoint(40, nameY(0)));
+        sendMove(view, QPoint(40, nameY(2, 20)), Qt::LeftButton);
+
+        QFocusEvent out(QEvent::FocusOut, Qt::ActiveWindowFocusReason);
+
+        QApplication::sendEvent(&view, &out);
+        QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier, QPoint(40, nameY(2, 20)));
+        QCOMPARE(view.tracePaths(), paths);
+
+        /* Отпускание досталось не нам: движение без кнопки перестановку отменяет. */
+        QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, QPoint(40, nameY(0)));
+        sendMove(view, QPoint(40, nameY(2, 20)), Qt::LeftButton);
+        sendMove(view, QPoint(40, nameY(2, 21)), Qt::NoButton);
+        QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier, QPoint(40, nameY(2, 21)));
+        QCOMPARE(view.tracePaths(), paths);
+        QCOMPARE(changed.count(), 0);
+    }
+
+    void shortClickOnNameOnlySelects()
+    {
+        ClockedRegistry registry;
+        WaveformView view(&registry);
+        const QStringList paths = {QStringLiteral("a/b/a"), QStringLiteral("a/b/b"), QStringLiteral("a/b/c")};
+
+        view.addSignals(paths);
+        view.resize(kNameWidth + 600, 400);
+        view.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+        QSignalSpy changed(&view, &WaveformView::tracesChanged);
+
+        QTest::mouseClick(&view, Qt::LeftButton, Qt::NoModifier, QPoint(40, nameY(1)));
+        QCOMPARE(view.selectedTrace(), 1);
+
+        /* Рука дрогнула на пару пикселей - это всё ещё щелчок, даже если указатель перешёл на соседний луч. */
+        QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, QPoint(40, nameY(2, 26)));
+        sendMove(view, QPoint(40, nameY(2, 26) + 3), Qt::LeftButton);
+        QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier, QPoint(40, nameY(2, 26) + 3));
+        QCOMPARE(view.selectedTrace(), 2);
+        QCOMPARE(view.tracePaths(), paths);
+        QCOMPARE(changed.count(), 0);
+        QCOMPARE(view.QWidget::cursor().shape(), Qt::ArrowCursor);
+    }
+
+    void rowDragScrollsListAtEdge()
+    {
+        ClockedRegistry registry;
+        WaveformView view(&registry);
+        QStringList paths;
+
+        for (int i = 0; i < 30; i++) {
+            paths.append(QStringLiteral("x/y/%1").arg(i));
+        }
+
+        view.addSignals(paths);
+        view.resize(kNameWidth + 600, 400);
+        view.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+        QScrollBar *rows = rowScrollBar(view);
+
+        QVERIFY(rows->maximum() > 0);
+        QCOMPARE(rows->value(), 0);
+
+        const int bottom = rows->geometry().bottom() - 4;
+
+        /* Держим первый луч у нижнего края: список едет сам, пока указатель там. */
+        QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, QPoint(40, nameY(0)));
+        sendMove(view, QPoint(40, bottom), Qt::LeftButton);
+        waitWithoutInput(300);
+        QVERIFY(rows->value() > 0);
+
+        /* Ушли от края: прокрутка встала. */
+        sendMove(view, QPoint(40, 200), Qt::LeftButton);
+
+        const int stopped = rows->value();
+
+        waitWithoutInput(150);
+        QCOMPARE(rows->value(), stopped);
+
+        /* Опустили там, куда доехали: луч ушёл дальше, чем было видно в начале. */
+        sendMove(view, QPoint(40, bottom), Qt::LeftButton);
+        waitWithoutInput(1500);
+        QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier, QPoint(40, bottom));
+
+        const int row = view.tracePaths().indexOf(QStringLiteral("x/y/0"));
+
+        QVERIFY2(row > 20, qPrintable(QString::number(row)));
+        QCOMPARE(view.selectedTrace(), row);
+
+        /* Вверх так же. */
+        QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, QPoint(40, 200));
+
+        const int taken = view.selectedTrace();
+        const QString path = view.tracePaths()[taken];
+
+        sendMove(view, QPoint(40, kRuler + 2), Qt::LeftButton);
+        waitWithoutInput(1500);
+        QCOMPARE(rows->value(), 0);
+        QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier, QPoint(40, kRuler + 2));
+        QCOMPARE(view.tracePaths().indexOf(path), 0);
+    }
+
+    void dropFromTreeStillInsertsBeforeRow()
+    {
+        ClockedRegistry registry;
+        WaveformView view(&registry);
+
+        view.addSignals({QStringLiteral("a/b/a"), QStringLiteral("a/b/b")});
+        view.resize(kNameWidth + 600, 400);
+        view.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+        QMimeData mime;
+
+        mime.setData(WaveformView::signalMimeType(), QByteArrayLiteral("n/e/w"));
+
+        /* Как при настоящем перетаскивании: вход, затем бросок; без входа Qt бросок виджету не отдаёт. */
+        QDragEnterEvent enter(QPoint(40, nameY(1)), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QDropEvent drop(QPointF(40, nameY(1)), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+
+        QApplication::sendEvent(&view, &enter);
+        QVERIFY(enter.isAccepted());
+        QApplication::sendEvent(&view, &drop);
+        QCOMPARE(view.tracePaths(), QStringList({QStringLiteral("a/b/a"), QStringLiteral("n/e/w"), QStringLiteral("a/b/b")}));
+    }
+
+    void followWindowMovesByWholePixels()
+    {
+        ClockedRegistry registry;
+
+        /* Захват идёт давно: окно слежения не упирается в ноль. */
+        registry.startClock(monoNowUs() - 60000000);
+
+        WaveformView view(&registry);
+
+        view.resize(kNameWidth + 997 + 40, 400);
+        view.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+        /* Ширина окна не делится на ширину графика нацело: пиксель - дробное число микросекунд. */
+        view.setViewSpan(7777777);
+        QVERIFY(view.follow());
+
+        const double pixel = static_cast<double>(view.viewSpan()) / plotWidth(view);
+
+        QVERIFY(pixel != std::floor(pixel));
+
+        TimeUs previous = view.viewStart();
+
+        for (int i = 0; i < 6; i++) {
+            QTest::qWait(30);
+
+            const TimeUs start = view.viewStart();
+            const double n = static_cast<double>(start) / pixel;
+
+            /* Начало окна - целое число пикселей от нуля оси (с точностью до округления к микросекунде). */
+            QVERIFY2(std::fabs(n - std::round(n)) * pixel <= 0.5 + 1e-6, qPrintable(QString::number(n, 'f', 6)));
+
+            /* Сдвиг от кадра к кадру - целое число пикселей. */
+            const double shift = static_cast<double>(start - previous) / pixel;
+
+            QVERIFY2(std::fabs(shift - std::round(shift)) * pixel <= 1.0 + 1e-6, qPrintable(QString::number(shift, 'f', 6)));
+
+            /* Правый край отстаёт от "сейчас" меньше чем на пиксель (плюс время между кадром и проверкой). */
+            const TimeUs lag = registry.now() - (start + view.viewSpan());
+
+            QVERIFY2(lag >= 0 && lag < static_cast<TimeUs>(pixel) + 100000, qPrintable(QString::number(lag)));
+
+            previous = start;
+        }
+    }
+
+    void plotTabButtonsAreIcons()
+    {
+        StoppedRegistry registry(20000000);
+        PlotTab tab(&registry);
+
+        const QStringList names = {QStringLiteral("followButton"), QStringLiteral("zoomInButton"),
+                                   QStringLiteral("zoomOutButton"), QStringLiteral("fitButton"),
+                                   QStringLiteral("clearCursorsButton")};
+
+        for (const QString &name : names) {
+            auto *button = tab.findChild<QToolButton *>(name);
+
+            QVERIFY2(button, qPrintable(name));
+            QVERIFY(!button->icon().isNull());
+            QCOMPARE(button->toolButtonStyle(), Qt::ToolButtonIconOnly);
+
+            /* Подсказка начинается с названия действия, дальше прежнее пояснение. */
+            QVERIFY(!button->text().isEmpty());
+            QVERIFY2(button->toolTip().startsWith(button->text() + QLatin1Char('\n')), qPrintable(button->toolTip()));
+            QVERIFY(button->toolTip().length() > button->text().length() + 10);
+        }
+
+        QVERIFY(tab.findChild<QToolButton *>(QStringLiteral("followButton"))->isCheckable());
+
+        /* Кнопки по-прежнему работают. */
+        tab.view()->setView(0, 4000000);
+        tab.findChild<QToolButton *>(QStringLiteral("zoomInButton"))->click();
+        QCOMPARE(tab.view()->viewSpan(), TimeUs(2000000));
+        tab.findChild<QToolButton *>(QStringLiteral("zoomOutButton"))->click();
+        QCOMPARE(tab.view()->viewSpan(), TimeUs(4000000));
+
+        /* Списки режима времени остаются текстовыми. */
+        QCOMPARE(tab.findChild<QComboBox *>(QStringLiteral("timeMode"))->itemText(0), QStringLiteral("Время устройств"));
+    }
+
+    void scaleLabelShowsTickStepAndWindow()
+    {
+        StoppedRegistry registry(TimeUs(10) * 3600 * 1000000);
+        PlotTab tab(&registry);
+        WaveformView *view = tab.view();
+        auto *label = tab.findChild<QLabel *>(QStringLiteral("scaleLabel"));
+
+        QVERIFY(label);
+
+        tab.resize(1400, 400);
+        tab.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&tab));
+
+        const auto check = [&](const QString &window) {
+            const QVector<TimeUs> ticks = view->majorTicks();
+
+            QVERIFY(ticks.size() >= 2);
+
+            const QString expected = QStringLiteral("%1/дел · окно %2").arg(stepText(ticks[1] - ticks[0]), window);
+
+            QCOMPARE(label->text(), expected);
+            QCOMPARE(view->scaleText(), expected);
+
+            /* Ширина надписи рассчитана на самую длинную: текст в неё помещается, соседи не сдвигаются. */
+            QVERIFY(label->minimumWidth() >= label->fontMetrics().horizontalAdvance(label->text()));
+        };
+
+        view->setView(0, 2000000);
+        check(QStringLiteral("2 с"));
+
+        /* Любое изменение масштаба обновляет надпись. */
+        view->zoomBy(0.05);
+        check(QStringLiteral("100 мс"));
+
+        view->setView(0, 500);
+        check(QStringLiteral("500 мкс"));
+
+        view->setViewSpan(90000000);
+        check(QStringLiteral("1.5 мин"));
+
+        view->setView(0, TimeUs(3) * 3600 * 1000000);
+        check(QStringLiteral("3 ч"));
+
+        view->setView(0, 7777777);
+        check(QStringLiteral("7.78 с"));
+
+        const int minimum = label->minimumWidth();
+
+        /* Уже график - реже деления, крупнее цена деления. */
+        view->setView(0, 2000000);
+
+        const QString wide = label->text();
+
+        tab.resize(700, 400);
+        QTRY_VERIFY(label->text() != wide);
+        check(QStringLiteral("2 с"));
+        QCOMPARE(label->minimumWidth(), minimum);
+
+        /* Реальное время: деления по своему ряду, надпись - по ним же. */
+        registry.setOriginWallMs(1700000000123LL);
+        tab.findChild<QComboBox *>(QStringLiteral("axisMode"))->setCurrentIndex(1);
+        check(QStringLiteral("2 с"));
+
+        /* Слежение: окно едет, масштаб тот же. */
+        view->setFollow(true);
+        check(QStringLiteral("2 с"));
+
+        const QString shots = qEnvironmentVariable("UNIMON_TEST_SHOTS");
+
+        if (!shots.isEmpty()) {
+            QDir().mkpath(shots);
+            tab.grab().save(QDir(shots).filePath(QStringLiteral("plottab-scale.png")));
+        }
+    }
+
+    void rowDragShowsDropLine()
+    {
+        Fixture f;
+        PlotTab tab(&f.registry);
+        WaveformView *view = tab.view();
+
+        f.add(QStringLiteral("A"), ValueKind::Enum, 1, 2);
+        f.add(QStringLiteral("B"), ValueKind::Bool, 0, 1);
+        f.add(QStringLiteral("C"), ValueKind::Unsigned, 3, 4);
+        view->addSignals({QStringLiteral("T/G/A"), QStringLiteral("T/G/B"), QStringLiteral("T/G/C")});
+        view->setTimeMode(TimeMode::Pc);
+        tab.resize(1400, 300);
+        tab.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&tab));
+        view->setView(0, 10000000);
+
+        /* Взяли первый луч и держим над нижней половиной второго: линия между вторым и третьим. */
+        QTest::mousePress(view, Qt::LeftButton, Qt::NoModifier, QPoint(40, nameY(0)));
+        sendMove(*view, QPoint(40, nameY(1, 20)), Qt::LeftButton);
+
+        const QImage image = view->grab().toImage();
+
+        if (image.width() == view->width()) {
+            const int y = kRuler + 2 * 28;
+
+            QCOMPARE(image.pixelColor(20, y), QColor(Qt::white));
+            QCOMPARE(image.pixelColor(kNameWidth + 100, y), QColor(Qt::white));
+        }
+
+        const QString shots = qEnvironmentVariable("UNIMON_TEST_SHOTS");
+
+        if (!shots.isEmpty()) {
+            QDir().mkpath(shots);
+            tab.grab().save(QDir(shots).filePath(QStringLiteral("plottab-rowdrag.png")));
+        }
+
+        QTest::mouseRelease(view, Qt::LeftButton, Qt::NoModifier, QPoint(40, nameY(1, 20)));
+        QCOMPARE(view->tracePaths(), QStringList({QStringLiteral("T/G/B"), QStringLiteral("T/G/A"), QStringLiteral("T/G/C")}));
+
+        /* После отпускания линии нет. */
+        const QImage after = view->grab().toImage();
+
+        if (after.width() == view->width()) {
+            QVERIFY(after.pixelColor(20, kRuler + 2 * 28) != QColor(Qt::white));
+        }
+    }
+
+    /*
+     * Время кадра на длинной истории: 20 лучей по 200 тыс. смен значения (раз в миллисекунду,
+     * 200 с захвата). Кадр рисуется в картинку, как при слежении: окно сдвигается на пиксель.
+     * Проверяется только, что рисование не падает; время пишется в вывод теста для сравнения.
+     */
+    void longHistoryFrameTime()
+    {
+        StoppedRegistry registry(200000000);
+        const int d = registry.ensureDevice(QStringLiteral("T"), QStringLiteral("test"));
+        const int group = registry.ensureGroup(d, QStringLiteral("G"));
+        quint32 generation = 0;
+
+        for (int k = 0; k <= 200; k++) {
+            generation = registry.device(d).clock.feed(TimeUs(k) * 1000000 + 700, TimeUs(k) * 1000000).generation;
+        }
+
+        auto dict = std::make_shared<EnumDict>();
+
+        dict->names = {{0, QStringLiteral("IDLE")}, {1, QStringLiteral("RUN")}, {2, QStringLiteral("STOP")}, {3, QStringLiteral("ERR")}};
+
+        QStringList paths;
+        QVector<TraceConfig> configs;
+
+        for (int s = 0; s < 20; s++) {
+            const QString name = QStringLiteral("S%1").arg(s);
+            int id = 0;
+
+            switch (s % 4) {
+            case 0:
+                id = registry.defineSignal(group, name, ValueKind::Bool, 1, nullptr);
+                break;
+            case 1:
+                id = registry.defineSignal(group, name, ValueKind::Enum, 8, EnumDictPtr(dict));
+                break;
+            case 2:
+                id = registry.defineSignal(group, name, ValueKind::Unsigned, 16, nullptr);
+                break;
+            default: {
+                SignalDesc desc;
+
+                desc.kind = ValueKind::Float;
+                desc.bitWidth = 64;
+                id = registry.defineSignal(group, name, desc);
+                break;
+            }
+            }
+
+            SignalSeries &series = registry.signal(id).series;
+
+            for (int i = 0; i < 200000; i++) {
+                const TimeUs t = TimeUs(i) * 1000 + 1000;
+                qint64 value = 0;
+
+                switch (s % 4) {
+                case 0:
+                    value = i & 1;
+                    break;
+                case 1:
+                    value = i % 4;
+                    break;
+                case 2:
+                    value = i % 1000;
+                    break;
+                default:
+                    value = encodeDouble(std::sin(i * 0.001) * 100.0 + (i & 1));
+                    break;
+                }
+
+                series.append(t + 300, t, value, generation);
+            }
+
+            paths.append(QStringLiteral("T/G/%1").arg(name));
+        }
+
+        WaveformView view(&registry);
+
+        view.addSignals(paths);
+        view.resize(kNameWidth + 1200 + 40, 20 * 72 + 80);
+
+        QImage image(view.size(), QImage::Format_ARGB32_Premultiplied);
+        const int pw = plotWidth(view);
+
+        /* Окно 1 с (около отсчёта на пиксель), 10 с (около 10) и весь захват (около 200). */
+        for (const TimeUs span : {TimeUs(1000000), TimeUs(10000000), TimeUs(200000000)}) {
+            for (const TimeMode mode : {TimeMode::Device, TimeMode::Pc}) {
+                view.setTimeMode(mode);
+                view.setView(190000000 - span, span);
+                view.render(&image);
+
+                const int frames = 30;
+                QElapsedTimer timer;
+
+                timer.start();
+
+                for (int f = 0; f < frames; f++) {
+                    view.setView(190000000 - span + span * f / pw, span);
+                    view.render(&image);
+                }
+
+                qInfo("кадр: окно %lld с, %s - %.2f мс", static_cast<long long>(span / 1000000),
+                      mode == TimeMode::Device ? "время устройств" : "время ПК",
+                      static_cast<double>(timer.nsecsElapsed()) / 1e6 / frames);
+            }
+        }
     }
 };
 
