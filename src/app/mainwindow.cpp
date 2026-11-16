@@ -15,6 +15,7 @@
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QDateTime>
+#include <QDialog>
 #include <QDir>
 #include <QDockWidget>
 #include <QDragEnterEvent>
@@ -34,6 +35,7 @@
 #include <QStatusBar>
 #include <QTabBar>
 #include <QTabWidget>
+#include <QTextBrowser>
 #include <QTimer>
 #include <QToolBar>
 #include <QToolButton>
@@ -226,6 +228,13 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     connect(m_themeLight, &QAction::triggered, this, [this] { setDarkTheme(false); });
     connect(m_themeDark, &QAction::triggered, this, [this] { setDarkTheme(true); });
 
+    QMenu *help = menuBar()->addMenu(QStringLiteral("Справка"));
+    QAction *shortcuts = help->addAction(QStringLiteral("Управление и клавиши"));
+
+    shortcuts->setObjectName(QStringLiteral("shortcutsAction"));
+    shortcuts->setShortcut(QKeySequence(Qt::Key_F1));
+    connect(shortcuts, &QAction::triggered, this, &MainWindow::showShortcuts);
+
     connect(query, &QLineEdit::textChanged, this, &MainWindow::applyQuery);
 
     connect(m_tree, &QTreeView::customContextMenuRequested, this, &MainWindow::showTreeMenu);
@@ -387,6 +396,74 @@ void MainWindow::createMenus(SourcesPanel *sources)
     bar->addAction(clear);
     bar->addSeparator();
     bar->addAction(m_newPlot);
+}
+
+QString MainWindow::shortcutsHtml() const
+{
+    QString html = QStringLiteral("<h3>Клавиши окна</h3><table cellspacing='0' cellpadding='3'>");
+
+    /* Клавиши берутся из самих действий: список не разойдётся с меню. */
+    for (const QAction *action : findChildren<QAction *>()) {
+        if (action->shortcut().isEmpty()) {
+            continue;
+        }
+
+        QString text = action->text();
+
+        text.remove(QLatin1Char('&'));
+        text.remove(QStringLiteral("…"));
+        html += QStringLiteral("<tr><td><b>%1</b>&nbsp;&nbsp;</td><td>%2</td></tr>")
+                    .arg(action->shortcut().toString(QKeySequence::NativeText).toHtmlEscaped(), text.toHtmlEscaped());
+    }
+
+    html += QStringLiteral("</table><h3>График</h3>");
+
+    /* Справка графика: строка без отступа - заголовок раздела, с отступом - пункт. */
+    bool list = false;
+
+    for (const QString &line : WaveformView::helpText().split(QLatin1Char('\n'))) {
+        const bool item = line.startsWith(QLatin1Char(' '));
+
+        if (item != list) {
+            html += item ? QStringLiteral("<ul>") : QStringLiteral("</ul>");
+            list = item;
+        }
+
+        html += item ? QStringLiteral("<li>%1</li>").arg(line.trimmed().toHtmlEscaped())
+                     : QStringLiteral("<p><b>%1</b></p>").arg(line.toHtmlEscaped());
+    }
+
+    if (list) {
+        html += QStringLiteral("</ul>");
+    }
+
+    return html;
+}
+
+void MainWindow::showShortcuts()
+{
+    auto *dialog = findChild<QDialog *>(QStringLiteral("shortcutsDialog"));
+
+    /* Окно не модальное: его можно держать рядом и работать с графиком. */
+    if (!dialog) {
+        dialog = new QDialog(this);
+        dialog->setObjectName(QStringLiteral("shortcutsDialog"));
+        dialog->setWindowTitle(QStringLiteral("Управление и клавиши"));
+        dialog->setWindowFlags(dialog->windowFlags() & ~Qt::WindowContextHelpButtonHint);
+
+        auto *text = new QTextBrowser(dialog);
+        auto *layout = new QVBoxLayout(dialog);
+
+        text->setObjectName(QStringLiteral("shortcutsText"));
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->addWidget(text);
+        dialog->resize(640, 620);
+    }
+
+    dialog->findChild<QTextBrowser *>()->setHtml(shortcutsHtml());
+    dialog->show();
+    dialog->raise();
+    dialog->activateWindow();
 }
 
 void MainWindow::setDarkTheme(const bool dark)
@@ -945,6 +1022,11 @@ void MainWindow::refresh()
 
     if (t.badSchema) {
         text += QStringLiteral(" · схем отвергнуто: %1").arg(t.badSchema);
+    }
+
+    /* История не поместилась в отведённый объём: у самых частых сигналов нет начала. */
+    if (r->historyTrimmed()) {
+        text += QStringLiteral(" · история обрезана: %1 отсч.").arg(r->historyTrimmed());
     }
 
     m_totals->setText(text);

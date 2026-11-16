@@ -88,6 +88,7 @@ Ingest::Ingest(Registry *registry, QObject *parent) : QObject(parent), m_registr
 void Ingest::reset(const bool keepSchemas)
 {
     m_totals = Totals();
+    m_sinceTrim = 0;
     m_nameOwner.clear();
     m_heldBytes = 0;
 
@@ -145,6 +146,8 @@ QVector<Datagram> Ingest::knownSchemas() const
     return out;
 }
 
+constexpr int kTrimCheckDatagrams = 1024;
+
 void Ingest::onDatagrams(const QVector<um::Datagram> &batch)
 {
     for (const Datagram &d : batch) {
@@ -170,6 +173,17 @@ void Ingest::onDatagrams(const QVector<um::Datagram> &batch)
         } else {
             m_totals.unknown++;
         }
+    }
+
+    /*
+     * Объём истории сверяется с пределом не на каждой пачке: подсчёт идёт по всем
+     * сигналам, а за тысячу датаграмм история вырастает ненамного.
+     */
+    m_sinceTrim += batch.size();
+
+    if (m_sinceTrim >= kTrimCheckDatagrams) {
+        m_sinceTrim = 0;
+        m_registry->trimHistory();
     }
 
     if (!batch.isEmpty()) {

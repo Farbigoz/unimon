@@ -147,6 +147,64 @@ int Registry::defineSignal(const int groupId, const QString &name, const SignalD
     return id;
 }
 
+void Registry::setHistoryBudget(const quint64 samples)
+{
+    m_historyBudget = qMax<quint64>(1, samples);
+}
+
+quint64 Registry::historySize() const
+{
+    quint64 total = 0;
+
+    for (const auto &s : m_signals) {
+        total += static_cast<quint64>(s->series.size());
+    }
+
+    return total;
+}
+
+quint64 Registry::trimHistory()
+{
+    quint64 total = historySize();
+
+    if (total <= m_historyBudget) {
+        return 0;
+    }
+
+    const quint64 target = m_historyBudget - m_historyBudget / 16;
+    quint64 dropped = 0;
+
+    while (total > target) {
+        SignalSeries *biggest = nullptr;
+
+        for (const auto &s : m_signals) {
+            if (!biggest || s->series.size() > biggest->size()) {
+                biggest = &s->series;
+            }
+        }
+
+        if (!biggest || biggest->isEmpty()) {
+            break;
+        }
+
+        /* Последний отсчёт остаётся всегда: по нему известно текущее значение сигнала. */
+        const auto size = static_cast<quint64>(biggest->size());
+        const quint64 count = qMin(qMax<quint64>(1, size / 4), size - 1);
+
+        if (count == 0) {
+            break;
+        }
+
+        biggest->dropOldest(static_cast<size_t>(count));
+        total -= count;
+        dropped += count;
+    }
+
+    m_historyTrimmed += dropped;
+
+    return dropped;
+}
+
 void Registry::reset()
 {
     emit aboutToReset();
@@ -162,6 +220,7 @@ void Registry::reset()
     m_clockOrigin = 0;
     m_clockNow = 0;
     m_originWallMs = 0;
+    m_historyTrimmed = 0;
     m_revision++;
 
     emit resetDone();

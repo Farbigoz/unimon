@@ -6,11 +6,17 @@
  * строки журнала. По желанию один из модулей периодически "перезапускается":
  * молчит, затем начинает время и нумерацию сообщений с нуля.
  *
+ * С ключом --file поток никуда не шлётся, а сразу пишется файлом захвата
+ * (.umrec) за заданное число часов: так получается многочасовой захват для
+ * проверки программы на больших объёмах, без ожидания в реальном времени.
+ *
  * Сообщения собирает библиотека отправителя (proto/udiag) - та же, что встраивается
  * в прошивки. Схема здесь выдуманная и нужна только для проверки программы.
  */
 
 #include "udiag/udiag.hpp"
+
+#include "io/recorder.h"
 
 #include <QCommandLineParser>
 #include <QCoreApplication>
@@ -21,6 +27,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <vector>
 
 namespace {
@@ -124,6 +131,7 @@ struct Module {
     uint16_t seq = 0;
     qint64 lastSchemaUs = -1000000000;
     qint64 lastFullUs = -1000000000;
+    qint64 lastDataUs = -1000000000;
     qint64 lastEventUs = 0;
     qint64 lastLogUs = 0;
     uint32_t rxPackets = 0;
@@ -134,12 +142,14 @@ struct Module {
 class Simulator : public QObject
 {
 public:
-    Simulator(const QHostAddress &host, const quint16 port, const int modules, const int restartSeconds,
-              const int schemaSeconds)
-        : m_host(host),
-          m_port(port),
+    /* Куда уходит готовое сообщение: в сокет или в файл захвата. */
+    using Sink = std::function<void(const uint8_t *, size_t)>;
+
+    Simulator(Sink sink, const int modules, const int restartSeconds, const int schemaSeconds, const int dataMs)
+        : m_sink(std::move(sink)),
           m_restartUs(qint64(restartSeconds) * 1000000),
-          m_schemaUs(qint64(schemaSeconds) * 1000000)
+          m_schemaUs(qint64(schemaSeconds) * 1000000),
+          m_dataUs(qint64(dataMs) * 1000)
     {
         for (int i = 0; i < modules; i++) {
             Module m;
@@ -150,10 +160,14 @@ public:
             m_modules.push_back(m);
         }
 
-        m_clock.start();
         m_nextRestartUs = m_restartUs;
+    }
 
-        connect(&m_timer, &QTimer::timeout, this, &Simulator::tick);
+    /* Работа в реальном времени: шаг раз в 10 мс по часам ПК. */
+    void run()
+    {
+        m_clock.start();
+        connect(&m_timer, &QTimer::timeout, this, [this] { tick(m_clock.nsecsElapsed() / 1000); });
         m_timer.setTimerType(Qt::PreciseTimer);
         m_timer.start(10);
     }
@@ -166,7 +180,7 @@ private:
 
     void send(const uint8_t *data, const size_t size)
     {
-        m_socket.writeDatagram(reinterpret_cast<const char *>(data), static_cast<qint64>(size), m_host, m_port);
+        m_sink(data, size);
     }
 
     void sendSchema(Module &m, const qint64 nowUs)
@@ -200,10 +214,10 @@ private:
         w.end();
     }
 
-    void tick()
+public:
+    /* Один шаг имитации в момент now (мкс от начала работы имитатора). */
+    void tick(const qint64 now)
     {
-        const qint64 now = m_clock.nsecsElapsed() / 1000;
-
         if (m_restartUs > 0 && now >= m_nextRestartUs && !m_modules.empty()) {
             Module &m = m_modules.front();
 
@@ -234,9 +248,11 @@ private:
             const bool event = (now - m.lastEventUs >= 700000);
             const bool log = (now - m.lastLogUs >= 3100000);
 
-            if (!full && !event && !log && (tMs / 10) % 5 != 0) {
+            if (!full && !event && !log && now - m.lastDataUs < m_dataUs) {
                 continue;
             }
+
+            m.lastDataUs = now;
 
             udiag::data_writer w(SCHEMA, m_buffer, sizeof(m_buffer), header(m, now));
 
@@ -300,18 +316,71 @@ private:
         }
     }
 
-    QHostAddress m_host;
-    quint16 m_port;
+private:
+    Sink m_sink;
     qint64 m_restartUs;
     qint64 m_schemaUs;
+    qint64 m_dataUs;
     qint64 m_nextRestartUs = 0;
 
     std::vector<Module> m_modules;
-    QUdpSocket m_socket;
     QElapsedTimer m_clock;
     QTimer m_timer;
     uint8_t m_buffer[udiag::UDP_MAX_MESSAGE] = {};
 };
+
+/* Пишет файл захвата за hours часов работы имитатора; время идёт шагами, без ожидания. */
+int writeCapture(const QString &path, const double hours, const int modules, const int restart, const int schemaPeriod,
+                 const int dataMs)
+{
+    um::Recorder recorder;
+    QVector<um::Datagram> batch;
+    qint64 now = 0;
+    qint64 count = 0;
+    QString failure;
+
+    QObject::connect(&recorder, &um::Recorder::stateChanged,
+                     [&failure](bool, const QString &, const QString &error) { failure = error; });
+    recorder.start(path, 0);
+
+    if (!recorder.isRecording()) {
+        std::fprintf(stderr, "cannot write %s: %s\n", qPrintable(path), qPrintable(failure));
+        return 1;
+    }
+
+    Simulator simulator(
+        [&](const uint8_t *data, const size_t size) {
+            um::Datagram d;
+
+            d.pcUs = now;
+            d.source = QStringLiteral("udp:12345");
+            d.srcIp = 0x7f000001;
+            d.srcPort = 40000;
+            d.dstPort = 12345;
+            d.payload = QByteArray(reinterpret_cast<const char *>(data), static_cast<int>(size));
+            batch.append(d);
+            count++;
+        },
+        modules, restart, schemaPeriod, dataMs);
+
+    const qint64 end = static_cast<qint64>(hours * 3600e6);
+    const qint64 step = qMin(10, dataMs) * 1000;
+
+    for (now = 0; now < end; now += step) {
+        simulator.tick(now);
+
+        if (batch.size() >= 1000) {
+            recorder.write(batch);
+            batch.clear();
+        }
+    }
+
+    recorder.write(batch);
+    recorder.stop();
+    std::printf("%lld datagrams, %.2f h -> %s\n", static_cast<long long>(count), hours, qPrintable(path));
+
+    return 0;
+}
 
 } // namespace
 
@@ -332,6 +401,12 @@ int main(int argc, char *argv[])
                       QStringLiteral("seconds"), QStringLiteral("0")});
     parser.addOption({QStringLiteral("schema-period"), QStringLiteral("Send the schema every N seconds."),
                       QStringLiteral("seconds"), QStringLiteral("2")});
+    parser.addOption({QStringLiteral("period-ms"), QStringLiteral("Send a data message every N milliseconds."),
+                      QStringLiteral("ms"), QStringLiteral("50")});
+    parser.addOption({QStringLiteral("file"), QStringLiteral("Write a capture file instead of sending."),
+                      QStringLiteral("path")});
+    parser.addOption({QStringLiteral("hours"), QStringLiteral("Length of the capture file, hours."),
+                      QStringLiteral("hours"), QStringLiteral("1")});
     parser.process(app);
 
     const QHostAddress host(parser.value(QStringLiteral("host")));
@@ -339,13 +414,28 @@ int main(int argc, char *argv[])
     const int modules = qBound(1, parser.value(QStringLiteral("modules")).toInt(), 200);
     const int restart = qMax(0, parser.value(QStringLiteral("restart")).toInt());
     const int schemaPeriod = qBound(1, parser.value(QStringLiteral("schema-period")).toInt(), 3600);
+    const int dataMs = qBound(1, parser.value(QStringLiteral("period-ms")).toInt(), 10000);
+
+    if (parser.isSet(QStringLiteral("file"))) {
+        const double hours = qBound(0.001, parser.value(QStringLiteral("hours")).toDouble(), 1000.0);
+
+        return writeCapture(parser.value(QStringLiteral("file")), hours, modules, restart, schemaPeriod, dataMs);
+    }
 
     if (host.isNull() || port < 1 || port > 65535) {
         std::fprintf(stderr, "bad host or port\n");
         return 1;
     }
 
-    Simulator simulator(host, static_cast<quint16>(port), modules, restart, schemaPeriod);
+    QUdpSocket socket;
+    Simulator simulator(
+        [&](const uint8_t *data, const size_t size) {
+            socket.writeDatagram(reinterpret_cast<const char *>(data), static_cast<qint64>(size), host,
+                                 static_cast<quint16>(port));
+        },
+        modules, restart, schemaPeriod, dataMs);
+
+    simulator.run();
 
     std::printf("sending %d module(s) to %s:%d\n", modules, qPrintable(host.toString()), port);
     std::fflush(stdout);

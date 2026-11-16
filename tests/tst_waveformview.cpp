@@ -2284,6 +2284,50 @@ private slots:
         QCOMPARE(view.traceValueText(0), QStringLiteral("0x0A"));
     }
 
+    void hoverShowsValueOfTraceUnderPointer()
+    {
+        Fixture f;
+        WaveformView view(&f.registry);
+
+        f.add(QStringLiteral("U"), ValueKind::Unsigned, 7, 9);
+        f.add(QStringLiteral("S"), ValueKind::Signed, -3, 4);
+        view.addSignals({QStringLiteral("T/G/U"), QStringLiteral("T/G/S")});
+        view.setTimeMode(TimeMode::Pc);
+        view.resize(kNameWidth + 1000 + 40, 400);
+        view.setView(0, 10000000);
+        view.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+        const int pw = plotWidth(view);
+        const auto xAt = [&](const double seconds) { return kNameWidth + static_cast<int>(seconds * pw / 10.0); };
+
+        /* Пока указателя над графиком нет, плашки нет. */
+        QCOMPARE(view.hoverValueText(), QString());
+
+        /* Первый луч, между отсчётами 2 с и 5 с. */
+        sendMove(view, QPoint(xAt(3.5), kRuler + 10), Qt::NoButton);
+        QCOMPARE(view.hoverValueText(), QStringLiteral("U: 7"));
+
+        /* Второй луч, после 5 с. */
+        sendMove(view, QPoint(xAt(7.0), kRuler + 38), Qt::NoButton);
+        QCOMPARE(view.hoverValueText(), QStringLiteral("S: 4"));
+
+        /* До первого отсчёта значения нет. */
+        sendMove(view, QPoint(xAt(1.0), kRuler + 10), Qt::NoButton);
+        QCOMPARE(view.hoverValueText(), QString());
+
+        /* Ниже лучей и над шкалой времени - тоже. */
+        sendMove(view, QPoint(xAt(3.5), kRuler + 200), Qt::NoButton);
+        QCOMPARE(view.hoverValueText(), QString());
+        sendMove(view, QPoint(xAt(3.5), kRuler / 2), Qt::NoButton);
+        QCOMPARE(view.hoverValueText(), QString());
+
+        /* Плашка рисуется без сбоев и у правого края (приём в тесте кончается на 9 с). */
+        sendMove(view, QPoint(xAt(8.95), kRuler + 38), Qt::NoButton);
+        view.grab();
+        QCOMPARE(view.hoverValueText(), QStringLiteral("S: 4"));
+    }
+
     void enumAndBoolAutoStylesStayTheSame()
     {
         Fixture f;

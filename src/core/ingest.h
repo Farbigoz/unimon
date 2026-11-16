@@ -145,6 +145,7 @@ private:
 
     Registry *m_registry;
     Totals m_totals;
+    int m_sinceTrim = 0; // датаграмм с последней проверки объёма истории
     TimeUs m_origin = 0;
     std::map<quint64, Stream> m_streams;
     qint64 m_heldBytes = 0;

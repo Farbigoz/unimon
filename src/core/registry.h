@@ -155,6 +155,30 @@ public:
     quint64 revision() const { return m_revision; }
     void touch() { m_revision++; }
 
+    /*
+     * Предел объёма истории: сколько отсчётов хранится во всех сигналах вместе.
+     * Отсчёт занимает 24 байта, предел по умолчанию - около 1,5 ГБ. Предел общий,
+     * а не на сигнал: редко меняющиеся сигналы хранят весь захват, сколько бы он
+     * ни длился, а место уходит тем, кто меняется часто.
+     */
+    static constexpr quint64 kDefaultHistoryBudget = 64000000;
+
+    quint64 historyBudget() const { return m_historyBudget; }
+    void setHistoryBudget(quint64 samples);
+
+    /* Сколько отсчётов хранится сейчас во всех сигналах. */
+    quint64 historySize() const;
+
+    /*
+     * Если история больше предела, выбрасывает самые старые отсчёты у самых
+     * больших сигналов (по четверти сигнала за раз), пока объём не опустится чуть
+     * ниже предела - чтобы не резать на каждом вызове. Возвращает, сколько выброшено.
+     */
+    quint64 trimHistory();
+
+    /* Сколько отсчётов выброшено из истории с начала захвата; reset() обнуляет. */
+    quint64 historyTrimmed() const { return m_historyTrimmed; }
+
     /* Стирает всё: устройства, группы, сигналы. Часы захвата встают на нуле. */
     void reset();
 
@@ -211,6 +235,8 @@ private:
     QHash<QString, int> m_groupByPath;
     QHash<QString, int> m_signalByPath;
     quint64 m_revision = 0;
+    quint64 m_historyBudget = kDefaultHistoryBudget;
+    quint64 m_historyTrimmed = 0;
 
     bool m_clockRunning = false;
     TimeUs m_clockOrigin = 0;

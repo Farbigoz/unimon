@@ -10,6 +10,7 @@
 
 #include "core/timebase.h"
 
+#include <limits>
 #include <vector>
 
 namespace um {
@@ -48,8 +49,18 @@ public:
     quint64 received() const { return m_received; }
     quint64 stored() const { return m_stored; }
 
-    /* Предел числа хранимых отсчётов; при превышении отбрасываются самые старые. */
+    /* Сколько сохранённых отсчётов уже выброшено из начала истории. */
+    quint64 dropped() const { return m_stored - m_value.size(); }
+
+    /*
+     * Собственный предел числа хранимых отсчётов; при превышении отбрасываются
+     * самые старые. По умолчанию предела нет: объём всей истории ограничивает
+     * реестр (Registry::setHistoryBudget), а не отдельный сигнал.
+     */
     void setCapacity(size_t capacity);
+
+    /* Выбрасывает count самых старых отсчётов (не больше, чем есть). */
+    void dropOldest(size_t count);
 
 private:
     std::vector<TimeUs> m_pc;
@@ -61,7 +72,7 @@ private:
     TimeUs m_lastSeenDev = 0;
     quint64 m_received = 0;
     quint64 m_stored = 0;
-    size_t m_capacity = 1000000;
+    size_t m_capacity = std::numeric_limits<size_t>::max();
 };
 
 } // namespace um

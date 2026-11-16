@@ -105,6 +105,10 @@ private:
     void updateCaptureActions();
     void updateIcons();
 
+    /* Окно "Управление и клавиши": клавиши окна собираются из действий меню, график - из WaveformView::helpText(). */
+    void showShortcuts();
+    QString shortcutsHtml() const;
+
     void askOpenCapture();
     bool askSaveCapture();
     void askClearCapture();

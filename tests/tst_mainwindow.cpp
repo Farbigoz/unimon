@@ -31,6 +31,8 @@
 #include <QToolTip>
 #include <QTreeView>
 #include <QUdpSocket>
+#include <QDialog>
+#include <QTextBrowser>
 #include <QtTest>
 
 namespace {
@@ -1084,6 +1086,39 @@ private slots:
 
             qInfo().noquote() << device.data().toString() << "|" << device.sibling(row, 1).data().toString();
         }
+    }
+
+    void shortcutsWindowListsMenuKeysAndGraphHelp()
+    {
+        um::MainWindow w;
+
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+
+        QAction *action = w.findChild<QAction *>(QStringLiteral("shortcutsAction"));
+
+        QVERIFY(action);
+        QCOMPARE(action->shortcut(), QKeySequence(Qt::Key_F1));
+        action->trigger();
+
+        auto *dialog = w.findChild<QDialog *>(QStringLiteral("shortcutsDialog"));
+
+        QVERIFY(dialog);
+        QVERIFY(dialog->isVisible());
+        QVERIFY(!dialog->isModal());
+
+        const QString text = dialog->findChild<QTextBrowser *>()->toPlainText();
+
+        /* Клавиши окна - из действий меню, справка графика - из самого графика. */
+        QVERIFY(text.contains(QStringLiteral("Ctrl+O")));
+        QVERIFY(text.contains(QStringLiteral("Открыть захват")));
+        QVERIFY(text.contains(QStringLiteral("F5")));
+        QVERIFY(text.contains(QStringLiteral("F1")));
+        QVERIFY(text.contains(QStringLiteral("колесо - масштаб вокруг указателя")));
+
+        /* Повторный вызов второго окна не создаёт. */
+        action->trigger();
+        QCOMPARE(w.findChildren<QDialog *>(QStringLiteral("shortcutsDialog")).size(), 1);
     }
 };
 

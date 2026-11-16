@@ -1851,6 +1851,31 @@ QString WaveformView::traceValueText(const int row)
     return valueLabel(s, spansFor(deviceId, m_registry->now()), reader);
 }
 
+QString WaveformView::hoverValueText()
+{
+    if (!m_hover || m_dragging || m_selecting || m_dragCursor >= 0 || m_rowDrag >= 0 || m_hoverY < kRuler) {
+        return QString();
+    }
+
+    const int row = rowAt(m_hoverY);
+
+    if (row < 0 || m_traces[row].signal < 0) {
+        return QString();
+    }
+
+    const SignalInfo &s = m_registry->signal(m_traces[row].signal);
+    const int deviceId = m_registry->group(s.group).device;
+    const TraceReader reader(s.series, m_registry->device(deviceId).clock, m_mode);
+    qint64 value = 0;
+
+    if (!valueAtTime(reader, spansFor(deviceId, m_registry->now()), m_hoverTime, value)) {
+        return QString();
+    }
+
+    return QStringLiteral("%1: %2").arg(m_traces[row].path.section(QLatin1Char('/'), -1),
+                                        Registry::formatValue(s, value));
+}
+
 void WaveformView::drawRow(QPainter &p, const int row, const QRect &plot, const TimeUs now)
 {
     Trace &trace = m_traces[row];
@@ -2369,6 +2394,35 @@ void WaveformView::drawCursors(QPainter &p, const QRect &plot, const QVector<Fla
         p.drawText(label, Qt::AlignCenter, QStringLiteral("X%1").arg(i + 1));
     }
 
+    /*
+     * Плашка со значением под указателем. Рисуется самим графиком, а не системной подсказкой:
+     * та появляется с задержкой и мигает при движении. У края окна плашка уходит на другую сторону.
+     */
+    const QString hoverText = hoverValueText();
+
+    if (!hoverText.isEmpty()) {
+        const QFontMetrics fm(p.font());
+        const QSize size(fm.horizontalAdvance(hoverText) + 12, fm.height() + 6);
+        int x = m_hoverX + 14;
+        int y = m_hoverY + 18;
+
+        if (x + size.width() > plot.right()) {
+            x = m_hoverX - 10 - size.width();
+        }
+
+        if (y + size.height() > plot.bottom()) {
+            y = m_hoverY - 8 - size.height();
+        }
+
+        const QRect plate(QPoint(qMax(x, plot.left()), qMax(y, kRuler)), size);
+
+        p.setPen(c.dim);
+        p.setBrush(c.header);
+        p.drawRect(plate.adjusted(0, 0, -1, -1));
+        p.setPen(c.text);
+        p.drawText(plate, Qt::AlignCenter, hoverText);
+    }
+
     p.restore();
 }
 
@@ -2717,6 +2771,7 @@ void WaveformView::mouseMoveEvent(QMouseEvent *event)
 
     m_hover = pos.x() >= kNameWidth && pos.x() < width() - m_scroll->width();
     m_hoverX = pos.x();
+    m_hoverY = pos.y();
 
     if (m_hover) {
         const TimeUs t = xToTime(pos.x());
@@ -3633,6 +3688,7 @@ QString WaveformView::helpText()
 {
     return QStringLiteral(
         "Мышь над графиком:\n"
+        "  указатель над лучом - плашка со значением в этом месте;\n"
         "  колесо - масштаб вокруг указателя;\n"
         "  левая кнопка с протяжкой - сдвиг окна (выключает слежение);\n"
         "  Shift + левая кнопка с протяжкой - выделить участок и показать его во всё окно;\n"

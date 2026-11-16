@@ -2267,6 +2267,59 @@ private slots:
         /* Номера после сброса раздаются заново. */
         QCOMPARE(registry.ensureDevice(QStringLiteral("2B"), QStringLiteral("test")), 0);
     }
+
+    void historyBudgetIsSharedBetweenSignals()
+    {
+        Registry registry;
+        const int group = registry.ensureGroup(registry.ensureDevice(QStringLiteral("1A"), QStringLiteral("test")),
+                                               QStringLiteral("G"));
+        const int fast = registry.defineSignal(group, QStringLiteral("FAST"), ValueKind::Unsigned, 32, nullptr);
+        const int slow = registry.defineSignal(group, QStringLiteral("SLOW"), ValueKind::Unsigned, 32, nullptr);
+
+        /* Своего предела у сигнала нет: два миллиона смен значения лежат целиком. */
+        for (int i = 0; i < 2000000; i++) {
+            registry.signal(fast).series.append(i, i, i, 1);
+        }
+
+        for (int i = 0; i < 100; i++) {
+            registry.signal(slow).series.append(i * 20000, i * 20000, i, 1);
+        }
+
+        QCOMPARE(registry.signal(fast).series.size(), 2000000);
+        QCOMPARE(registry.historySize(), quint64(2000100));
+        QCOMPARE(registry.trimHistory(), quint64(0));
+        QCOMPARE(registry.historyTrimmed(), quint64(0));
+
+        /* Предел общий: режется самый большой сигнал, редкий остаётся целым. */
+        registry.setHistoryBudget(1000000);
+
+        const quint64 dropped = registry.trimHistory();
+
+        QVERIFY(dropped > 0);
+        QVERIFY(registry.historySize() <= quint64(1000000));
+        QCOMPARE(registry.historySize(), quint64(2000100) - dropped);
+        QCOMPARE(registry.historyTrimmed(), dropped);
+        QCOMPARE(registry.signal(slow).series.size(), 100);
+        QCOMPARE(registry.signal(slow).series.dropped(), quint64(0));
+        QCOMPARE(registry.signal(fast).series.dropped(), dropped);
+
+        /* Выброшено начало: конец истории на месте. */
+        QCOMPARE(registry.signal(fast).series.lastValue(), qint64(1999999));
+        QCOMPARE(registry.signal(fast).series.valueAt(0), qint64(dropped));
+
+        /* Под пределом повторный вызов ничего не трогает. */
+        QCOMPARE(registry.trimHistory(), quint64(0));
+
+        /* Даже при пределе в один отсчёт у каждого сигнала остаётся последнее значение. */
+        registry.setHistoryBudget(1);
+        registry.trimHistory();
+        QCOMPARE(registry.signal(fast).series.size(), 1);
+        QCOMPARE(registry.signal(slow).series.size(), 1);
+        QCOMPARE(registry.signal(slow).series.lastValue(), qint64(99));
+
+        registry.reset();
+        QCOMPARE(registry.historyTrimmed(), quint64(0));
+    }
 };
 
 QTEST_GUILESS_MAIN(TestIngest)

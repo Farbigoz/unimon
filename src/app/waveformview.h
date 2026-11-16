@@ -183,6 +183,12 @@ public:
     /* Подпись значения луча рядом с именем: под указателем, иначе в X1, иначе на правом краю окна. */
     QString traceValueText(int row);
 
+    /*
+     * Текст плашки у указателя мыши: "имя поля: значение" луча, над которым стоит указатель.
+     * Пусто, когда указатель не над лучом, у луча в этот момент нет значения или идёт перетаскивание.
+     */
+    QString hoverValueText();
+
     /* Выбранный луч или -1. */
     int selectedTrace() const { return m_selected; }
 
@@ -492,6 +498,7 @@ private:
 
     bool m_hover = false;
     int m_hoverX = 0;
+    int m_hoverY = 0;
     TimeUs m_hoverTime = 0;
     int m_selected = -1;
     int m_nextColor = 0;
