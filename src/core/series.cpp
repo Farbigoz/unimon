@@ -4,7 +4,7 @@
 
 namespace um {
 
-void SignalSeries::append(const TimeUs pc, TimeUs dev, const qint64 value, const quint32 generation, const bool event)
+void SignalSeries::append(const TimeUs pc, TimeUs dev, const qint64 value, const quint32 generation)
 {
     const bool sameGeneration = !m_value.empty() && m_lastGeneration == generation;
 
@@ -16,7 +16,7 @@ void SignalSeries::append(const TimeUs pc, TimeUs dev, const qint64 value, const
     m_lastSeenPc = pc;
     m_lastSeenDev = dev;
 
-    if (sameGeneration && !event && m_value.back() == value) {
+    if (sameGeneration && m_value.back() == value) {
         return;
     }
 

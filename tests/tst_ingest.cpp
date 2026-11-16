@@ -997,7 +997,7 @@ private slots:
 
     /* ---------- события: записи с меткой времени ---------- */
 
-    void labelledRecordsAreEventsAndKeepRepeats()
+    void labelledRecordsKeepOnlyChanges()
     {
         Registry registry;
         Ingest ingest(&registry);
@@ -1006,7 +1006,7 @@ private slots:
         dev.sendSchema();
         dev.advance(100);
 
-        /* Три записи LOG с одним текстом и разными метками: три события. */
+        /* Три записи LOG с одним текстом и разными метками: в истории одна, с временем первой. */
         const uint64_t t = dev.timeUs;
         testschema::DataMessage m(dev.source, dev.seq++, t);
 
@@ -1023,28 +1023,24 @@ private slots:
         const SignalInfo &level = *signalAt(registry, QStringLiteral("2A/LOG/LEVEL"));
 
         QCOMPARE(text.series.received(), quint64(3));
-        QCOMPARE(text.series.size(), 3);
-        QCOMPARE(level.series.size(), 3);
+        QCOMPARE(text.series.size(), 1);
+        QCOMPARE(level.series.size(), 1);
+        QCOMPARE(text.series.devAt(0), TimeUs(t - 3000));
+        QCOMPARE(level.series.devAt(0), TimeUs(t - 3000));
+        QCOMPARE(Registry::formatValue(text, text.series.valueAt(0)), QStringLiteral("boom"));
 
-        for (int i = 0; i < 3; i++) {
-            QCOMPARE(text.series.devAt(i), TimeUs(t - 3000 + i * 1000));
-            QCOMPARE(level.series.devAt(i), TimeUs(t - 3000 + i * 1000));
-            QCOMPARE(text.series.valueAt(i), text.series.valueAt(0));
-            QCOMPARE(Registry::formatValue(text, text.series.valueAt(i)), QStringLiteral("boom"));
-        }
-
-        /* Второе сообщение: событие с тем же значением хранится, а записи со временем отправки - по смене. */
+        /* Второе сообщение: повтор значения не хранится ни с меткой, ни без неё; смена хранится. */
         dev.advance(100);
 
         const uint64_t t2 = dev.timeUs;
         testschema::DataMessage m2(dev.source, dev.seq++, t2);
 
-        QVERIFY(m2.w.begin(testschema::R_LOG, t2 - 500)); // событие, значение то же
+        QVERIFY(m2.w.begin(testschema::R_LOG, t2 - 500)); // своё время, значение то же
         m2.w.set_int(testschema::F_LEVEL, 10);
         m2.w.set_string(testschema::F_TEXT, "boom");
         m2.w.end();
 
-        QVERIFY(m2.w.begin(testschema::R_LOG, t2)); // метка вернула время отправки: снова состояние
+        QVERIFY(m2.w.begin(testschema::R_LOG, t2)); // метка вернула время отправки
         m2.w.set_int(testschema::F_LEVEL, 10);
         m2.w.set_string(testschema::F_TEXT, "boom");
         m2.w.end();
@@ -1062,24 +1058,22 @@ private slots:
         dev.deliver(m2.bytes());
 
         QCOMPARE(text.series.received(), quint64(7));
-        QCOMPARE(text.series.size(), 5);
-        QCOMPARE(text.series.devAt(3), TimeUs(t2 - 500));
-        QCOMPARE(Registry::formatValue(text, text.series.valueAt(3)), QStringLiteral("boom"));
-        QCOMPARE(text.series.devAt(4), TimeUs(t2));
-        QCOMPARE(Registry::formatValue(text, text.series.valueAt(4)), QStringLiteral("other"));
-        QCOMPARE(level.series.size(), 4);
+        QCOMPARE(text.series.size(), 2);
+        QCOMPARE(text.series.devAt(1), TimeUs(t2));
+        QCOMPARE(Registry::formatValue(text, text.series.valueAt(1)), QStringLiteral("other"));
+        QCOMPARE(level.series.size(), 1);
 
-        /* Записи без метки в отдельных сообщениях по-прежнему хранят только смену значения. */
+        /* То же в отдельных сообщениях. */
         dev.advance(10);
         dev.sendLog(10, "other");
         dev.advance(10);
         dev.sendLog(10, "other");
-        QCOMPARE(text.series.size(), 5);
+        QCOMPARE(text.series.size(), 2);
         QCOMPARE(text.series.received(), quint64(9));
 
         dev.advance(10);
         dev.sendLog(10, "boom");
-        QCOMPARE(text.series.size(), 6);
+        QCOMPARE(text.series.size(), 3);
     }
 
     void deviceTimeNeverDecreasesInsideSignal()

@@ -449,13 +449,8 @@ void Ingest::flushHeld(Stream &stream, const bool sameDevice)
 void Ingest::decodeData(Stream &stream, const udiagrx::Header &h, const TimeUs pc, const DeviceClock::Stamp &stamp,
                         const uint8_t *body, const size_t size)
 {
-    /*
-     * Время записей: из заголовка, пока в сообщении не встретилась метка времени.
-     * Запись со своим временем (не временем отправки) - событие: оно сохраняется,
-     * даже если значения те же, что у предыдущего.
-     */
+    /* Время записей: из заголовка, пока в сообщении не встретилась метка времени. */
     TimeUs time = stamp.dev;
-    bool event = false;
     std::string text;
 
     const auto onRecord = [&](const uint8_t id, const uint8_t *payload, const size_t len) {
@@ -502,7 +497,7 @@ void Ingest::decodeData(Stream &stream, const udiagrx::Header &h, const TimeUs p
             }
             }
 
-            signal.series.append(pc, time, value, stamp.generation, event);
+            signal.series.append(pc, time, value, stamp.generation);
         }
 
         m_registry->group(rec.group).records++;
@@ -510,9 +505,6 @@ void Ingest::decodeData(Stream &stream, const udiagrx::Header &h, const TimeUs p
 
     const auto onTimeMark = [&](const uint32_t low) {
         time = static_cast<TimeUs>(udiagrx::markTime(h.timeUs, low));
-
-        /* Метка, вернувшая время отправки, означает "дальше снова текущее состояние". */
-        event = time != static_cast<TimeUs>(h.timeUs);
     };
 
     udiagrx::forEachItem(body, size, onRecord, onTimeMark);
