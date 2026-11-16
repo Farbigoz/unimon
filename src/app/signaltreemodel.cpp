@@ -3,9 +3,14 @@
 #include "app/waveformview.h"
 
 #include <QBrush>
+#include <QColor>
 #include <QGuiApplication>
+#include <QIcon>
 #include <QMimeData>
+#include <QPainter>
 #include <QPalette>
+#include <QPixmap>
+#include <QScreen>
 #include <QSet>
 
 #include <algorithm>
@@ -92,6 +97,33 @@ QString signalToolTip(const SignalInfo &s)
 QVariant staleBrush()
 {
     return QBrush(QGuiApplication::palette().color(QPalette::Disabled, QPalette::Text));
+}
+
+/*
+ * Кружок связи. Рисуется кодом: файлы значков не нужны, а размер пикселей берётся
+ * по масштабу экрана, иначе на HiDPI кружок мылится. Нейтральный цвет - из палитры
+ * в момент запроса, чтобы он не терялся на тёмной теме и менялся вместе с ней.
+ */
+QIcon linkIcon(const QColor &color)
+{
+    constexpr int kLogical = 16;
+    constexpr qreal kDiameter = 10.0;
+    const QScreen *screen = QGuiApplication::primaryScreen();
+    const qreal ratio = screen ? screen->devicePixelRatio() : 1.0;
+    QPixmap pixmap(QSize(kLogical, kLogical) * ratio);
+
+    pixmap.setDevicePixelRatio(ratio);
+    pixmap.fill(Qt::transparent);
+
+    QPainter painter(&pixmap);
+
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(color);
+    painter.drawEllipse(QRectF((kLogical - kDiameter) / 2.0, (kLogical - kDiameter) / 2.0, kDiameter, kDiameter));
+    painter.end();
+
+    return QIcon(pixmap);
 }
 
 } // namespace
@@ -421,21 +453,54 @@ QVariant SignalTreeModel::data(const QModelIndex &index, const int role) const
     return signalData(m_registry->signal(groupNode.signalIds[p.signal]), index.column(), role);
 }
 
+SignalTreeModel::Link SignalTreeModel::linkOf(const DeviceInfo &device) const
+{
+    /* Когда часы стоят, "сейчас" не движется и молчание устройства ничего не значит. */
+    if (!m_registry->clockRunning()) {
+        return Link::Idle;
+    }
+
+    return m_registry->now() - device.clock.lastPc() > kStaleUs ? Link::Silent : Link::Live;
+}
+
 QVariant SignalTreeModel::deviceData(const DeviceInfo &device, const int column, const int role) const
 {
     const TimeUs age = m_registry->now() - device.clock.lastPc();
+    const Link link = linkOf(device);
 
     if (role == KeyRole) {
         return device.name;
     }
 
-    if (role == Qt::ForegroundRole && column != ColName && age > kStaleUs) {
+    if (role == Qt::ForegroundRole && link == Link::Silent) {
         return staleBrush();
     }
 
+    if (role == Qt::DecorationRole) {
+        if (column != ColName) {
+            return QVariant();
+        }
+
+        switch (link) {
+        case Link::Live:
+            return linkIcon(QColor(0x3c, 0xb3, 0x71));
+        case Link::Silent:
+            return linkIcon(QColor(0xd0, 0x5a, 0x4e));
+        case Link::Idle:
+            break;
+        }
+
+        return linkIcon(QGuiApplication::palette().color(QPalette::Disabled, QPalette::Text));
+    }
+
     if (role == Qt::ToolTipRole) {
-        return QStringLiteral("Принято от: %1\nВремя устройства: %2 с\nПакетов: %3\nПотеряно: %4\n"
-                              "Повторов: %5\nБез схемы: %6\nПерезапусков: %7")
+        const QString silence = link == Link::Silent
+                                    ? QStringLiteral("нет данных %1 с\n").arg(static_cast<qint64>(age / 1000000))
+                                    : QString();
+
+        return silence
+            + QStringLiteral("Принято от: %1\nВремя устройства: %2 с\nПакетов: %3\nПотеряно: %4\n"
+                             "Повторов: %5\nБез схемы: %6\nПерезапусков: %7")
             .arg(device.origin)
             .arg(static_cast<double>(device.clock.lastDev()) / 1e6, 0, 'f', 3)
             .arg(device.stats.packets)
@@ -552,6 +617,19 @@ void SignalTreeModel::refreshValues()
         return;
     }
 
+    /* Смену связи объявляем только строкам, у которых она сменилась, и только по колонке имени. */
+    for (int d = 0; d < m_devices.size(); d++) {
+        const Link link = linkOf(m_registry->device(m_devices[d].id));
+
+        if (link != m_devices[d].link) {
+            m_devices[d].link = link;
+
+            const QModelIndex name = index(d, ColName);
+
+            emit dataChanged(name, name, {Qt::DecorationRole, Qt::ForegroundRole, Qt::ToolTipRole});
+        }
+    }
+
     emit dataChanged(index(0, ColValue), index(m_devices.size() - 1, ColAge));
 
     for (int d = 0; d < m_devices.size(); d++) {
@@ -588,6 +666,7 @@ void SignalTreeModel::onDeviceAdded(const int id)
     DeviceNode node;
 
     node.id = id;
+    node.link = linkOf(m_registry->device(id)); // иначе первый же тик объявил бы "смену" у только что вставленной строки
     m_devices.append(node);
     m_deviceRow.insert(id, row);
 

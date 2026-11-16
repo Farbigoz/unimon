@@ -126,6 +126,17 @@ void draw(QPainter &p, const Icon which, const QColor &line, const bool enabled)
         p.drawLine(QPointF(4.5, 7.5), QPointF(19.5, 16.5));
         p.drawLine(QPointF(4.5, 16.5), QPointF(19.5, 7.5));
         break;
+    case Icon::Group:
+        /* Две группы: строка-заголовок и под ней с отступом строки лучей. */
+        p.drawLine(QPointF(4, 5), QPointF(20, 5));
+        p.drawLine(QPointF(9, 9), QPointF(20, 9));
+        p.drawLine(QPointF(4, 14), QPointF(20, 14));
+        p.drawLine(QPointF(9, 18), QPointF(20, 18));
+        p.drawLine(QPointF(5.5, 7.5), QPointF(5.5, 9));
+        p.drawLine(QPointF(5.5, 9), QPointF(6.5, 9));
+        p.drawLine(QPointF(5.5, 16.5), QPointF(5.5, 18));
+        p.drawLine(QPointF(5.5, 18), QPointF(6.5, 18));
+        break;
     }
 }
 

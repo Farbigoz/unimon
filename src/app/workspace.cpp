@@ -296,6 +296,11 @@ bool Workspace::load(const QString &path, Workspace &out, QString *error)
     return fromJson(doc.object(), out, error);
 }
 
+bool operator==(const SourceChoice &a, const SourceChoice &b)
+{
+    return a.udp == b.udp && a.port == b.port && a.adapters == b.adapters;
+}
+
 void Session::touchRecent(const QString &path)
 {
     if (path.isEmpty()) {
@@ -338,6 +343,14 @@ bool Session::save(const QString &path, QString *error) const
     o.insert(QStringLiteral("recent"), recent);
     o.insert(QStringLiteral("captureDir"), captureDir);
     o.insert(QStringLiteral("workspaceDir"), workspaceDir);
+    o.insert(QStringLiteral("theme"), darkTheme ? QStringLiteral("dark") : QStringLiteral("light"));
+
+    QJsonObject src;
+
+    src.insert(QStringLiteral("udp"), sources.udp);
+    src.insert(QStringLiteral("port"), sources.port);
+    src.insert(QStringLiteral("adapters"), QJsonArray::fromStringList(sources.adapters));
+    o.insert(QStringLiteral("sources"), src);
 
     const QString dir = QFileInfo(path).absolutePath();
 
@@ -401,6 +414,26 @@ bool Session::load(const QString &path, Session &out, QString *error)
 
         if (!r.isEmpty()) {
             s.recentWorkspaces.append(r);
+        }
+    }
+
+    /* Старые файлы без этих ключей читаются: остаются значения по умолчанию. */
+    s.darkTheme = o.value(QStringLiteral("theme")).toString() != QLatin1String("light");
+
+    const QJsonObject src = o.value(QStringLiteral("sources")).toObject();
+
+    s.sources.udp = src.value(QStringLiteral("udp")).toBool(s.sources.udp);
+
+    const int port = src.value(QStringLiteral("port")).toInt(s.sources.port);
+
+    /* Порт вне диапазона - испорченный файл: берём порт по умолчанию. */
+    s.sources.port = (port >= 1 && port <= 65535) ? port : s.sources.port;
+
+    for (const QJsonValue &av : src.value(QStringLiteral("adapters")).toArray()) {
+        const QString id = av.toString();
+
+        if (!id.isEmpty() && !s.sources.adapters.contains(id)) {
+            s.sources.adapters.append(id);
         }
     }
 

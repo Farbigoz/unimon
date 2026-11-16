@@ -9,6 +9,7 @@
 #include <QLabel>
 #include <QToolButton>
 #include <QVBoxLayout>
+#include <QWhatsThis>
 
 namespace um {
 
@@ -60,7 +61,23 @@ PlotTab::PlotTab(Registry *registry, QWidget *parent) : QWidget(parent)
         QStringLiteral("Убрать курсоры"), QStringLiteral("clearCursorsButton"),
         QStringLiteral("Курсоры X1 и X2 ставятся правой кнопкой мыши по очереди или кнопкой мыши по шкале\n"
                        "времени (левая - X1, правая - X2); поставленный курсор можно перетащить."));
+    m_group = makeButton(QStringLiteral("Группировать по устройствам"), QStringLiteral("groupButton"),
+                         QStringLiteral("Лучи одного устройства подряд под заголовком с его именем;\n"
+                                        "щелчок по заголовку сворачивает группу."));
+    m_group->setCheckable(true);
+    m_group->setChecked(m_view->grouped());
     updateIcons();
+
+    /*
+     * Управление мышью и клавишами не угадать: справка всегда под рукой - в
+     * подсказке при наведении и по щелчку (до следующего щелчка, мышь можно двигать).
+     */
+    m_help = new QToolButton;
+    m_help->setObjectName(QStringLiteral("helpButton"));
+    m_help->setText(QStringLiteral("?"));
+    m_help->setAutoRaise(true);
+    m_help->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    m_help->setToolTip(QStringLiteral("Управление графиком\n\n") + WaveformView::helpText());
 
     /* Масштаб: цена деления шкалы и ширина окна. Ширина по самой длинной надписи, чтобы соседи не ездили. */
     m_scale = new QLabel(m_view->scaleText());
@@ -100,11 +117,13 @@ PlotTab::PlotTab(Registry *registry, QWidget *parent) : QWidget(parent)
     bar->addWidget(m_zoomOut);
     bar->addWidget(m_fit);
     bar->addWidget(m_clearCursors);
+    bar->addWidget(m_group);
     bar->addSpacing(12);
     bar->addWidget(m_scale);
     bar->addSpacing(12);
     bar->addWidget(m_timeMode);
     bar->addWidget(m_axisMode);
+    bar->addWidget(m_help);
     bar->addSpacing(12);
     bar->addWidget(m_status, 1);
 
@@ -121,6 +140,10 @@ PlotTab::PlotTab(Registry *registry, QWidget *parent) : QWidget(parent)
     connect(m_zoomOut, &QToolButton::clicked, m_view, [this] { m_view->zoomBy(2.0); });
     connect(m_fit, &QToolButton::clicked, m_view, &WaveformView::fitAll);
     connect(m_clearCursors, &QToolButton::clicked, m_view, &WaveformView::clearCursors);
+    connect(m_group, &QToolButton::toggled, m_view, &WaveformView::setGrouped);
+    connect(m_help, &QToolButton::clicked, this, [this] {
+        QWhatsThis::showText(m_help->mapToGlobal(QPoint(0, m_help->height())), WaveformView::helpText(), m_help);
+    });
     connect(m_view, &WaveformView::statusChanged, m_status, &QLabel::setText);
     connect(m_view, &WaveformView::scaleChanged, m_scale, &QLabel::setText);
 
@@ -142,6 +165,7 @@ void PlotTab::updateIcons()
     m_zoomOut->setIcon(icon(Icon::ZoomOut, pal));
     m_fit->setIcon(icon(Icon::Fit, pal));
     m_clearCursors->setIcon(icon(Icon::ClearCursors, pal));
+    m_group->setIcon(icon(Icon::Group, pal));
 }
 
 void PlotTab::changeEvent(QEvent *event)

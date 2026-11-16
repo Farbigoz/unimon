@@ -12,6 +12,7 @@
 #include "app/mainwindow.h"
 #include "app/plottab.h"
 #include "app/signaltreemodel.h"
+#include "app/sourcespanel.h"
 #include "app/waveformview.h"
 
 #include <QAction>
@@ -27,6 +28,7 @@
 #include <QStandardPaths>
 #include <QTabWidget>
 #include <QTemporaryDir>
+#include <QToolTip>
 #include <QTreeView>
 #include <QUdpSocket>
 #include <QtTest>
@@ -627,6 +629,149 @@ private slots:
 
         query->clear();
         QCOMPARE(model->rowCount(), 2);
+    }
+
+    /* Тема: по умолчанию тёмная, переключается на ходу, применяется к палитре и графикам, помнится в сеансе. */
+    void themeSwitchesAndPersists()
+    {
+        const auto darkAction = [](um::MainWindow &w) { return w.findChild<QAction *>(QStringLiteral("themeDark")); };
+        const auto lightAction = [](um::MainWindow &w) { return w.findChild<QAction *>(QStringLiteral("themeLight")); };
+        const auto isDarkPalette = [] { return QApplication::palette().color(QPalette::Window).lightness() < 128; };
+
+        {
+            um::MainWindow window;
+
+            window.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+            /* Первый запуск: тёмная. */
+            QVERIFY(window.darkTheme());
+            QVERIFY(darkAction(window)->isChecked() && !lightAction(window)->isChecked());
+            QVERIFY(isDarkPalette());
+            QVERIFY(window.plot(0)->view()->darkTheme());
+
+            window.addPlotTab();
+
+            /* Переключение через меню; вкладки, и старые и новые, следуют за темой. */
+            lightAction(window)->trigger();
+            QVERIFY(!window.darkTheme());
+            QVERIFY(lightAction(window)->isChecked() && !darkAction(window)->isChecked());
+            QVERIFY(!isDarkPalette());
+            QVERIFY(QToolTip::palette().color(QPalette::ToolTipBase).lightness() > 128);
+            QVERIFY(!window.plot(0)->view()->darkTheme() && !window.plot(1)->view()->darkTheme());
+
+            window.addPlotTab();
+            QVERIFY(!window.plot(2)->view()->darkTheme());
+
+            darkAction(window)->trigger();
+            QVERIFY(window.darkTheme() && isDarkPalette());
+            QVERIFY(QToolTip::palette().color(QPalette::ToolTipBase).lightness() < 128);
+            QVERIFY(window.plot(0)->view()->darkTheme() && window.plot(2)->view()->darkTheme());
+
+            const QString shots = qEnvironmentVariable("UNIMON_TEST_SHOTS");
+
+            if (!shots.isEmpty()) {
+                QDir().mkpath(shots);
+                window.findChild<QTreeView *>(QStringLiteral("signalTree"))->expandAll();
+                QTest::qWait(200);
+                QVERIFY(window.grab().save(shots + QStringLiteral("/theme_dark.png")));
+                lightAction(window)->trigger();
+                QTest::qWait(200);
+                QVERIFY(window.grab().save(shots + QStringLiteral("/theme_light.png")));
+                darkAction(window)->trigger();
+            }
+
+            lightAction(window)->trigger();
+            window.close();
+        }
+
+        /* Следующий запуск: светлая, как оставили. */
+        {
+            um::MainWindow window;
+
+            QVERIFY(!window.darkTheme());
+            QVERIFY(lightAction(window)->isChecked());
+            QVERIFY(!isDarkPalette());
+            QVERIFY(!window.plot(0)->view()->darkTheme());
+
+            darkAction(window)->trigger();
+            window.close();
+        }
+
+        {
+            um::MainWindow window;
+
+            QVERIFY(window.darkTheme());
+            QVERIFY(window.plot(0)->view()->darkTheme());
+        }
+    }
+
+    /* Выбор источников переживает перезапуск, но приём сам не начинается; отсутствующая карта отмечается, когда появится. */
+    void sourceChoicePersists()
+    {
+        const auto panel = [](um::MainWindow &w) { return w.findChild<um::SourcesPanel *>(); };
+        const auto adapter = [](const QString &id) { return um::NetAdapter{id, QStringLiteral("Карта ") + id}; };
+        const auto item = [](um::MainWindow &w, const QString &id) -> QListWidgetItem * {
+            auto *list = w.findChild<QListWidget *>(QStringLiteral("hsrAdapters"));
+
+            for (int i = 0; i < list->count(); i++) {
+                if (list->item(i)->data(Qt::UserRole).toString() == id) {
+                    return list->item(i);
+                }
+            }
+
+            return nullptr;
+        };
+        const QString a = QStringLiteral("A");
+        const QString b = QStringLiteral("B");
+        const quint16 port = freePort();
+
+        {
+            um::MainWindow window;
+
+            /* Список карт подставляем сами и синхронно: настоящий наблюдатель отвечает только из цикла событий. */
+            panel(window)->applyAdapters({adapter(a), adapter(b)}, QString());
+            window.findChild<QCheckBox *>(QStringLiteral("udpEnabled"))->setChecked(false);
+            window.findChild<QSpinBox *>(QStringLiteral("udpPort"))->setValue(port);
+            item(window, a)->setCheckState(Qt::Checked);
+
+            /* Отмеченная карта пропала из системы - выбор её остаётся. */
+            panel(window)->applyAdapters({adapter(b)}, QString());
+            QCOMPARE(panel(window)->choice().adapters, QStringList({a}));
+
+            window.close();
+        }
+
+        {
+            um::MainWindow window;
+
+            const um::SourceChoice choice = panel(window)->choice();
+
+            QVERIFY(!choice.udp);
+            QCOMPARE(choice.port, int(port));
+            QVERIFY(choice.adapters.contains(a));
+            QVERIFY(!window.findChild<QCheckBox *>(QStringLiteral("udpEnabled"))->isChecked());
+
+            /* Выбор запомнен, приём не идёт и не начинается. */
+            QVERIFY(!window.engine()->sourcesActive());
+            QVERIFY(window.engine()->captureState() == um::Engine::CaptureState::Empty);
+            QVERIFY(startAction(window)->isEnabled() && !stopAction(window)->isEnabled());
+
+            /* Карта появилась - отмечена; соседняя нет. */
+            panel(window)->applyAdapters({adapter(a), adapter(b)}, QString());
+            QCOMPARE(item(window, a)->checkState(), Qt::Checked);
+            QCOMPARE(item(window, b)->checkState(), Qt::Unchecked);
+
+            /* Снята руками - при следующем появлении сама уже не отмечается. */
+            item(window, a)->setCheckState(Qt::Unchecked);
+            panel(window)->applyAdapters({adapter(b)}, QString());
+            QVERIFY(panel(window)->choice().adapters.isEmpty());
+            panel(window)->applyAdapters({adapter(a), adapter(b)}, QString());
+            QCOMPARE(item(window, a)->checkState(), Qt::Unchecked);
+
+            QVERIFY(!window.engine()->sourcesActive());
+            window.close();
+        }
     }
 
     /* Старт без выбранных источников ничего не делает и говорит почему. */

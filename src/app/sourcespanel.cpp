@@ -5,6 +5,7 @@
 #include "io/adapterwatcher.h"
 
 #include <QAction>
+#include <QApplication>
 #include <QCheckBox>
 #include <QGroupBox>
 #include <QHBoxLayout>
@@ -21,6 +22,17 @@
 namespace um {
 
 namespace {
+
+bool hasAdapter(const QVector<NetAdapter> &adapters, const QString &id)
+{
+    for (const NetAdapter &a : adapters) {
+        if (a.id == id) {
+            return true;
+        }
+    }
+
+    return false;
+}
 
 constexpr int kDefaultPort = 12345;
 
@@ -65,8 +77,8 @@ SourcesPanel::SourcesPanel(Engine *engine, QWidget *parent) : QWidget(parent), m
 {
     auto *layout = new QVBoxLayout(this);
 
-    m_start = new QAction(icon(Icon::Start, palette()), QStringLiteral("Старт"), this);
-    m_stop = new QAction(icon(Icon::Stop, palette()), QStringLiteral("Стоп"), this);
+    m_start = new QAction(icon(Icon::Start, QApplication::palette()), QStringLiteral("Старт"), this);
+    m_stop = new QAction(icon(Icon::Stop, QApplication::palette()), QStringLiteral("Стоп"), this);
     m_start->setObjectName(QStringLiteral("startAction"));
     m_stop->setObjectName(QStringLiteral("stopAction"));
     m_start->setShortcut(QKeySequence(Qt::Key_F5));
@@ -152,6 +164,58 @@ SourcesPanel::SourcesPanel(Engine *engine, QWidget *parent) : QWidget(parent), m
     m_watcher->start();
 
     updateControls();
+}
+
+SourceChoice SourcesPanel::choice() const
+{
+    SourceChoice result;
+
+    result.udp = m_udp->isChecked();
+    result.port = m_port->value();
+
+    for (int i = 0; i < m_adapters->count(); i++) {
+        if (m_adapters->item(i)->checkState() == Qt::Checked) {
+            result.adapters.append(m_adapters->item(i)->data(Qt::UserRole).toString());
+        }
+    }
+
+    for (const QString &id : m_absent) {
+        if (!result.adapters.contains(id)) {
+            result.adapters.append(id);
+        }
+    }
+
+    return result;
+}
+
+void SourcesPanel::setChoice(const SourceChoice &choice)
+{
+    m_udp->setChecked(choice.udp);
+    m_port->setValue(qBound(1, choice.port, 65535));
+    m_absent.clear();
+
+    const QSignalBlocker blocker(m_adapters);
+
+    for (int i = 0; i < m_adapters->count(); i++) {
+        QListWidgetItem *item = m_adapters->item(i);
+
+        item->setCheckState(choice.adapters.contains(item->data(Qt::UserRole).toString()) ? Qt::Checked : Qt::Unchecked);
+    }
+
+    /* Карт, которых сейчас нет в списке, не отметить: они ждут появления. */
+    for (const QString &id : choice.adapters) {
+        if (!hasAdapter(m_known, id) && !m_absent.contains(id)) {
+            m_absent.append(id);
+        }
+    }
+
+    onSelectionChanged();
+}
+
+void SourcesPanel::updateIcons()
+{
+    m_start->setIcon(icon(Icon::Start, QApplication::palette()));
+    m_stop->setIcon(icon(Icon::Stop, QApplication::palette()));
 }
 
 void SourcesPanel::start()
@@ -273,7 +337,12 @@ void SourcesPanel::applyAdapters(const QVector<NetAdapter> &adapters, const QStr
             item->setData(Qt::UserRole, a.id);
             item->setToolTip(a.description + QLatin1Char('\n') + a.id);
             item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsUserCheckable);
-            item->setCheckState(marked.contains(a.id) ? Qt::Checked : Qt::Unchecked);
+
+            /* Запомненная карта отмечается, когда появилась, если выбор этой карты руками не менялся. */
+            const bool restored = m_absent.contains(a.id);
+
+            item->setCheckState(marked.contains(a.id) || restored ? Qt::Checked : Qt::Unchecked);
+            m_absent.removeAll(a.id);
         }
 
         /* Диапазон полосы прокрутки уточняется после раскладки, поэтому сначала ждём её. */
@@ -282,14 +351,13 @@ void SourcesPanel::applyAdapters(const QVector<NetAdapter> &adapters, const QStr
     }
 
     for (int i = 0; i < marked.size(); i++) {
-        bool present = false;
-
-        for (const NetAdapter &a : adapters) {
-            present = present || a.id == marked[i];
+        if (hasAdapter(adapters, marked[i])) {
+            continue;
         }
 
-        if (present) {
-            continue;
+        /* Выбор исчезнувшей карты не теряется: вернётся - отметится снова. */
+        if (!m_absent.contains(marked[i])) {
+            m_absent.append(marked[i]);
         }
 
         /* Об отключении сообщаем, только если карта действительно принимала. */

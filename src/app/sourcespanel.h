@@ -9,6 +9,7 @@
  * следит AdapterWatcher в своём потоке.
  */
 
+#include "app/workspace.h"
 #include "io/hsrsource.h"
 
 #include <QMap>
@@ -44,6 +45,23 @@ public:
      */
     void setStartGuard(std::function<bool()> guard) { m_startGuard = std::move(guard); }
 
+    /*
+     * Выбор источников для сохранения между запусками. Отмеченная карта,
+     * которой сейчас нет в системе, остаётся в выборе: она отметится сама,
+     * когда появится в списке. Приём выбор не начинает.
+     */
+    SourceChoice choice() const;
+    void setChoice(const SourceChoice &choice);
+
+    /*
+     * Новый список карт; его присылает наблюдатель. Открыто и снаружи, чтобы
+     * тесты могли подставить карты, которых на машине нет.
+     */
+    void applyAdapters(const QVector<NetAdapter> &adapters, const QString &error);
+
+    /* Значки действий берут цвет из палитры: при смене темы их рисуют заново. */
+    void updateIcons();
+
     /* Строка состояния приёма целиком (на экране она может быть обрезана). */
     QString statusText() const { return m_statusText; }
 
@@ -55,7 +73,6 @@ private:
     void start();
     void stop();
 
-    void applyAdapters(const QVector<NetAdapter> &adapters, const QString &error);
     void onSelectionChanged();
     void onUdpState(bool listening, quint16 port, const QString &error);
     void onAdapterState(const QString &id, bool open, const QString &error);
@@ -84,6 +101,7 @@ private:
     QMap<QString, QString> m_problems; // ключ -> текст; до следующего старта или остановки
 
     AdapterWatcher *m_watcher = nullptr;
+    QStringList m_absent; // выбранные карты, которых нет в списке; отметятся, когда появятся
     QVector<NetAdapter> m_known; // что сейчас показано в списке
     QString m_knownError;
     bool m_haveKnown = false;

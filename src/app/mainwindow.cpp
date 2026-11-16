@@ -5,10 +5,12 @@
 #include "app/plottab.h"
 #include "app/signaltreemodel.h"
 #include "app/sourcespanel.h"
+#include "app/theme.h"
 #include "app/waveformview.h"
 #include "core/timeformat.h"
 
 #include <QAction>
+#include <QActionGroup>
 #include <QApplication>
 #include <QClipboard>
 #include <QCloseEvent>
@@ -146,6 +148,8 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     sourcesDock->setObjectName(QStringLiteral("sourcesDock"));
     auto *sources = new SourcesPanel(m_engine);
 
+    m_sources = sources;
+
     /* Старт начинает новый захват и стирает прежний. */
     sources->setStartGuard([this] { return confirmErase(); });
     connect(sources, &SourcesPanel::message, this, [this](const QString &text) { statusBar()->showMessage(text, kMessageMs); });
@@ -203,6 +207,24 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     view->addSeparator();
     view->addAction(sourcesDock->toggleViewAction());
     view->addAction(signalsDock->toggleViewAction());
+    view->addSeparator();
+
+    /* Две взаимоисключающие галочки: тема всегда одна из двух. */
+    QMenu *theme = view->addMenu(QStringLiteral("Тема"));
+    auto *themeGroup = new QActionGroup(this);
+
+    m_themeLight = theme->addAction(QStringLiteral("Светлая"));
+    m_themeDark = theme->addAction(QStringLiteral("Тёмная"));
+    m_themeLight->setObjectName(QStringLiteral("themeLight"));
+    m_themeDark->setObjectName(QStringLiteral("themeDark"));
+
+    for (QAction *action : {m_themeLight, m_themeDark}) {
+        action->setCheckable(true);
+        themeGroup->addAction(action);
+    }
+
+    connect(m_themeLight, &QAction::triggered, this, [this] { setDarkTheme(false); });
+    connect(m_themeDark, &QAction::triggered, this, [this] { setDarkTheme(true); });
 
     connect(query, &QLineEdit::textChanged, this, &MainWindow::applyQuery);
 
@@ -290,6 +312,10 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
 
     /* Последний сеанс; при первом запуске файла нет и окно остаётся как собрано выше. */
     Session::load(Session::defaultPath(), m_session);
+
+    /* Тема - до вкладок: они берут её при создании. Выбор источников только отмечается, приём не начинается. */
+    setDarkTheme(m_session.darkTheme);
+    m_sources->setChoice(m_session.sources);
     applyWorkspace(m_session.workspace);
     rebuildRecentMenu();
     updateTitle();
@@ -363,6 +389,31 @@ void MainWindow::createMenus(SourcesPanel *sources)
     bar->addAction(m_newPlot);
 }
 
+void MainWindow::setDarkTheme(const bool dark)
+{
+    m_session.darkTheme = dark;
+    (dark ? m_themeDark : m_themeLight)->setChecked(true);
+
+    applyTheme(dark);
+    updateIcons();
+
+    for (int i = 0; i < m_tabs->count(); i++) {
+        plot(i)->view()->setDarkTheme(dark);
+    }
+}
+
+void MainWindow::updateIcons()
+{
+    /* Значки рисуются цветом из палитры и сами за ней не следуют. */
+    const QPalette p = QApplication::palette();
+
+    m_newPlot->setIcon(icon(Icon::AddPlot, p));
+    m_openCapture->setIcon(icon(Icon::Open, p));
+    m_saveCapture->setIcon(icon(Icon::Save, p));
+    m_clearCapture->setIcon(icon(Icon::Clear, p));
+    m_sources->updateIcons();
+}
+
 void MainWindow::updateCaptureActions()
 {
     /* Сохранять и стирать нечего, пока захвата нет. */
@@ -393,6 +444,8 @@ QString MainWindow::freePlotName() const
 PlotTab *MainWindow::createTab(const QString &name)
 {
     auto *tab = new PlotTab(m_engine->registry());
+
+    tab->view()->setDarkTheme(m_session.darkTheme);
 
     connect(tab->view(), &WaveformView::tracesChanged, this, [this, tab] {
         if (tab == currentPlot()) {
@@ -690,6 +743,7 @@ bool MainWindow::confirmErase()
 void MainWindow::saveSession()
 {
     m_session.workspace = workspace();
+    m_session.sources = m_sources->choice();
     m_session.save(Session::defaultPath());
 }
 

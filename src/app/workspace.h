@@ -77,12 +77,28 @@ struct Workspace {
 bool operator==(const Workspace &a, const Workspace &b);
 
 /*
+ * Выбор источников: что отмечено на панели "Что принимать". Это только выбор:
+ * приём после запуска программы сам не начинается никогда.
+ */
+struct SourceChoice {
+    bool udp = true;
+    int port = 12345;
+    QStringList adapters; // идентификаторы отмеченных карт, в том числе тех, которых сейчас нет в системе
+};
+
+bool operator==(const SourceChoice &a, const SourceChoice &b);
+
+/*
  * Состояние программы между запусками: рабочее пространство последнего сеанса,
- * недавние файлы, последние каталоги. Один файл JSON в каталоге настроек.
+ * недавние файлы, последние каталоги, тема, выбор источников. Один файл JSON
+ * в каталоге настроек.
  *
  * Формат: { "format": "unimon-session", "version": 1, "workspace": {...},
  *           "workspacePath": "...", "recent": ["..."], "captureDir": "...",
- *           "workspaceDir": "..." }
+ *           "workspaceDir": "...",
+ *           "theme": "dark",                                  // "dark" | "light"
+ *           "sources": { "udp": true, "port": 12345, "adapters": ["id"] } }
+ * Ключи theme и sources необязательны: в старых файлах их нет.
  */
 struct Session {
     Workspace workspace;
@@ -90,6 +106,8 @@ struct Session {
     QStringList recentWorkspaces;  // свежие первыми
     QString captureDir;            // куда в последний раз сохраняли или откуда открывали захват
     QString workspaceDir;
+    bool darkTheme = true;         // по умолчанию тёмная: график тёмный, окно получается цельным
+    SourceChoice sources;
 
     /* Ставит path первым в недавних, убирает повтор, обрезает список до kMaxRecent. */
     void touchRecent(const QString &path);

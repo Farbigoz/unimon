@@ -17,6 +17,7 @@
 #include <functional>
 
 class QAction;
+class QActionGroup;
 class QLabel;
 class QMenu;
 class QTabWidget;
@@ -64,6 +65,13 @@ public:
     /* Захват или рабочее пространство - по расширению; об ошибке сообщает окном. */
     void openFile(const QString &path);
 
+    /*
+     * Тема всего приложения (светлая или тёмная); графики всех вкладок и
+     * значки действий перекрашиваются на ходу. Запоминается в сеансе.
+     */
+    bool darkTheme() const { return m_session.darkTheme; }
+    void setDarkTheme(bool dark);
+
     /* Запоминает рабочее пространство и недавние файлы до следующего запуска. */
     void saveSession();
 
@@ -95,6 +103,7 @@ private:
     PlotTab *createTab(const QString &name);
     QString freePlotName() const;
     void updateCaptureActions();
+    void updateIcons();
 
     void askOpenCapture();
     bool askSaveCapture();
@@ -116,6 +125,9 @@ private:
     QAction *m_openCapture = nullptr;
     QAction *m_saveCapture = nullptr;
     QAction *m_clearCapture = nullptr;
+    QAction *m_themeLight = nullptr;
+    QAction *m_themeDark = nullptr;
+    SourcesPanel *m_sources = nullptr;
 
     Session m_session;
     std::function<bool()> m_eraseConfirm;

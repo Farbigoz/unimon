@@ -506,6 +506,48 @@ private slots:
         QCOMPARE(s.recentWorkspaces.last(), QStringLiteral("f5"));
     }
 
+    /* Тема и выбор источников переживают сохранение; в старом файле их нет и остаются умолчания. */
+    void sessionThemeAndSources()
+    {
+        QTemporaryDir dir;
+
+        QVERIFY(dir.isValid());
+
+        Session s;
+        Session out;
+        const QString path = dir.filePath(QStringLiteral("s.json"));
+
+        QVERIFY(s.darkTheme);
+        QVERIFY(s.sources.udp);
+        QCOMPARE(s.sources.port, 12345);
+
+        s.darkTheme = false;
+        s.sources.udp = false;
+        s.sources.port = 4242;
+        s.sources.adapters = QStringList{QStringLiteral("\\Device\\NPF_{A}"), QStringLiteral("eth1")};
+
+        QVERIFY(s.save(path));
+        QVERIFY(Session::load(path, out));
+        QVERIFY(!out.darkTheme);
+        QVERIFY(out.sources == s.sources);
+
+        QVERIFY(writeText(path, "{\"format\":\"unimon-session\",\"version\":1,\"captureDir\":\"cap\"}"));
+        out = Session();
+        QVERIFY(Session::load(path, out));
+        QVERIFY(out.darkTheme);
+        QVERIFY(out.sources == SourceChoice());
+
+        /* Испорченный порт заменяется умолчанием, остальное читается. */
+        QVERIFY(writeText(path,
+                          "{\"format\":\"unimon-session\",\"version\":1,\"theme\":\"light\","
+                          "\"sources\":{\"udp\":false,\"port\":70000,\"adapters\":[\"x\",\"x\",\"\"]}}"));
+        QVERIFY(Session::load(path, out));
+        QVERIFY(!out.darkTheme);
+        QVERIFY(!out.sources.udp);
+        QCOMPARE(out.sources.port, 12345);
+        QCOMPARE(out.sources.adapters, QStringList{QStringLiteral("x")});
+    }
+
     void defaultPathEndsWithSessionJson()
     {
         QStandardPaths::setTestModeEnabled(true);

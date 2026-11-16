@@ -23,6 +23,7 @@ enum class Icon {
     ZoomOut,
     Fit,          // показать всё
     ClearCursors, // убрать курсоры
+    Group,        // группировка лучей по устройству
 };
 
 QIcon icon(Icon which, const QPalette &palette);

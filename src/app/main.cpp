@@ -1,4 +1,5 @@
 #include "app/mainwindow.h"
+#include "app/theme.h"
 
 #include <QApplication>
 
@@ -7,6 +8,9 @@ int main(int argc, char *argv[])
     QApplication app(argc, argv);
 
     QApplication::setApplicationName(QStringLiteral("unimon"));
+
+    /* Стиль - до окна: окно строится уже в нём. Тема из сеанса применится окном и поправит палитру. */
+    um::applyTheme(true);
 
     um::MainWindow window;
 

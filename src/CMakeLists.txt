@@ -69,6 +69,8 @@ add_library(unimon_ui STATIC
     app/waveformview.h
     app/signaltreemodel.cpp
     app/signaltreemodel.h
+    app/theme.cpp
+    app/theme.h
     app/sourcespanel.cpp
     app/sourcespanel.h
     app/traceconfig.h

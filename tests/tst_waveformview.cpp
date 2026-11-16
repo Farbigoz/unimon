@@ -14,12 +14,18 @@
 #include <QFocusEvent>
 #include <QFontMetrics>
 #include <QImage>
+#include <QInputDialog>
 #include <QLabel>
+#include <QLineEdit>
+#include <QMenu>
 #include <QMimeData>
+#include <QPushButton>
 #include <QScrollBar>
 #include <QSignalSpy>
 #include <QThread>
+#include <QTimer>
 #include <QToolButton>
+#include <QToolTip>
 #include <QtTest>
 
 #include <cmath>
@@ -101,6 +107,150 @@ void waitWithoutInput(const int ms)
     while (timer.elapsed() < ms) {
         QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
         QThread::msleep(2);
+    }
+}
+
+/*
+ * Щит от настоящего ввода. События настоящей мыши и клавиатуры приходят виджету
+ * как "спонтанные"; в тестах со щитом нажатия и движения шлются напрямую
+ * (sendPress, sendMove, sendKey - не спонтанные), а спонтанные виджету не
+ * достаются вовсе, где бы их ни доставил цикл событий: при показе окна, в qWait,
+ * между шагами теста. Потеря фокуса тоже не доходит: окно теста может потерять
+ * активность, если пользователь в это время работает в другой программе, и
+ * виджет честно отменил бы начатое тестом перетаскивание.
+ */
+class InputShield : public QObject
+{
+public:
+    explicit InputShield(QWidget *widget) : m_widget(widget) { widget->installEventFilter(this); }
+    ~InputShield() override { m_widget->removeEventFilter(this); }
+
+protected:
+    bool eventFilter(QObject *, QEvent *event) override
+    {
+        switch (event->type()) {
+        case QEvent::MouseMove:
+        case QEvent::MouseButtonPress:
+        case QEvent::MouseButtonRelease:
+        case QEvent::MouseButtonDblClick:
+        case QEvent::Wheel:
+        case QEvent::KeyPress:
+        case QEvent::KeyRelease:
+        case QEvent::Enter:
+        case QEvent::Leave:
+        case QEvent::ContextMenu:
+            return event->spontaneous();
+        case QEvent::FocusOut:
+            return true;
+        default:
+            return false;
+        }
+    }
+
+private:
+    QWidget *m_widget;
+};
+
+/* Нажатие, отпускание и двойной щелчок событием напрямую (не спонтанным): проходят сквозь InputShield. */
+void sendMouse(QWidget &widget, const QEvent::Type type, const QPoint &pos, const Qt::MouseButton button,
+               const Qt::KeyboardModifiers modifiers = Qt::NoModifier)
+{
+    const Qt::MouseButtons buttons = (type == QEvent::MouseButtonRelease) ? Qt::MouseButtons() : Qt::MouseButtons(button);
+    QMouseEvent event(type, QPointF(pos), QPointF(widget.mapToGlobal(pos)), button, buttons, modifiers);
+
+    QApplication::sendEvent(&widget, &event);
+}
+
+void sendPress(QWidget &widget, const QPoint &pos, const Qt::MouseButton button = Qt::LeftButton,
+               const Qt::KeyboardModifiers modifiers = Qt::NoModifier)
+{
+    sendMouse(widget, QEvent::MouseButtonPress, pos, button, modifiers);
+}
+
+void sendRelease(QWidget &widget, const QPoint &pos, const Qt::MouseButton button = Qt::LeftButton,
+                 const Qt::KeyboardModifiers modifiers = Qt::NoModifier)
+{
+    sendMouse(widget, QEvent::MouseButtonRelease, pos, button, modifiers);
+}
+
+void sendKey(QWidget &widget, const int key, const Qt::KeyboardModifiers modifiers = Qt::NoModifier)
+{
+    QKeyEvent press(QEvent::KeyPress, key, modifiers);
+    QKeyEvent release(QEvent::KeyRelease, key, modifiers);
+
+    QApplication::sendEvent(&widget, &press);
+    QApplication::sendEvent(&widget, &release);
+}
+
+/*
+ * Отвечает на ближайший модальный запрос текста (QInputDialog): вписывает text и
+ * нажимает OK. Вызывается до действия, которое откроет запрос: тот крутит свой цикл событий.
+ */
+void answerInputDialog(const QString &text)
+{
+    auto *timer = new QTimer;
+    auto *tries = new int(0);
+
+    timer->setInterval(10);
+    QObject::connect(timer, &QTimer::timeout, [timer, tries, text] {
+        auto *dialog = qobject_cast<QInputDialog *>(QApplication::activeModalWidget());
+
+        if (dialog) {
+            dialog->setTextValue(text);
+            dialog->accept();
+        }
+
+        if (dialog || ++*tries > 300) {
+            timer->stop();
+            timer->deleteLater();
+            delete tries;
+        }
+    });
+    timer->start();
+}
+
+/* Выбирает в ближайшем всплывающем меню пункт, начинающийся с text. */
+void chooseMenuItem(const QString &text)
+{
+    auto *timer = new QTimer;
+    auto *tries = new int(0);
+
+    timer->setInterval(10);
+    QObject::connect(timer, &QTimer::timeout, [timer, tries, text] {
+        auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        bool done = false;
+
+        if (menu) {
+            const QList<QAction *> actions = menu->actions();
+
+            for (QAction *action : actions) {
+                if (action->text().startsWith(text)) {
+                    menu->close();
+                    action->trigger();
+                    break;
+                }
+            }
+
+            done = true;
+        }
+
+        if (done || ++*tries > 300) {
+            timer->stop();
+            timer->deleteLater();
+            delete tries;
+        }
+    });
+    timer->start();
+}
+
+/* Снимок для глаз: с UNIMON_TEST_SHOTS=<каталог> тесты сохраняют картинки туда. */
+void saveShot(QWidget &widget, const QString &name)
+{
+    const QString shots = qEnvironmentVariable("UNIMON_TEST_SHOTS");
+
+    if (!shots.isEmpty()) {
+        QDir().mkpath(shots);
+        widget.grab().save(QDir(shots).filePath(name + QStringLiteral(".png")));
     }
 }
 
@@ -224,6 +374,35 @@ struct Fixture {
         return id;
     }
 
+    /*
+     * Сигнал другого устройства (путь "<device>/G/<name>") с тем же сегментом приёма
+     * [1 с, 9 с]: целое без знака, отсчёты - время (секунды) и значение.
+     */
+    int addOn(const QString &device, const QString &name, const QVector<QPair<double, qint64>> &samples)
+    {
+        const int d = registry.ensureDevice(device, QStringLiteral("test"));
+        const int g = registry.ensureGroup(d, QStringLiteral("G"));
+
+        if (!generations.contains(device)) {
+            for (int k = 1; k <= 9; k++) {
+                generations[device] = registry.device(d).clock.feed(TimeUs(k) * 1000000, TimeUs(k) * 1000000).generation;
+            }
+        }
+
+        const int id = registry.defineSignal(g, name, ValueKind::Unsigned, 16, nullptr);
+        SignalSeries &series = registry.signal(id).series;
+
+        for (const auto &sample : samples) {
+            const TimeUs t = static_cast<TimeUs>(std::llround(sample.first * 1e6));
+
+            series.append(t, t, sample.second, generations[device]);
+        }
+
+        return id;
+    }
+
+    QHash<QString, quint32> generations;
+
     /* Сигнал вида Text: отсчёты - время (секунды) и строка. */
     int addText(const QString &name, const QVector<QPair<double, QString>> &samples)
     {
@@ -343,6 +522,14 @@ private slots:
         WaveformView view(&registry);
         QSignalSpy followChanged(&view, &WaveformView::followChanged);
 
+        /*
+         * Щит до показа окна: настоящая мышь над окном теста и потеря фокуса окном
+         * (пользователь работает в другой программе) отменяли сдвиг, начатый тестом,
+         * где бы цикл событий их ни доставил - при показе окна, в ожидании, в qWait.
+         * Нажатие и отпускание поэтому тоже шлются напрямую, мимо щита.
+         */
+        InputShield shield(&view);
+
         view.resize(kNameWidth + 1000 + 40, 400);
         view.show();
         QVERIFY(QTest::qWaitForWindowExposed(&view));
@@ -352,14 +539,9 @@ private slots:
         const QPoint from(kNameWidth + 500, 200);
 
         /* Движение шлём событием напрямую: QTest::mouseMove на Windows подставляет настоящее положение указателя. */
-        const auto moveTo = [&view](const QPoint &pos) {
-            QMouseEvent move(QEvent::MouseMove, QPointF(pos), QPointF(view.mapToGlobal(pos)), Qt::NoButton,
-                             Qt::LeftButton, Qt::NoModifier);
+        const auto moveTo = [&view](const QPoint &pos) { sendMove(view, pos, Qt::LeftButton); };
 
-            QApplication::sendEvent(&view, &move);
-        };
-
-        QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, from);
+        sendPress(view, from);
 
         /* Кнопку держат, не двигая: слежение ещё идёт, окно едет дальше. Настоящая мышь сюда не вмешивается. */
         waitWithoutInput(300);
@@ -378,7 +560,7 @@ private slots:
         const QPoint to = from + QPoint(110, 0);
 
         moveTo(to);
-        QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier, to);
+        sendRelease(view, to);
 
         /* Картинку потянули вправо на 100 пикселей: окно ушло в прошлое примерно на десятую часть ширины графика. */
         const TimeUs moved = grabbed - view.viewStart();
@@ -2392,7 +2574,7 @@ private slots:
 
         const QStringList names = {QStringLiteral("followButton"), QStringLiteral("zoomInButton"),
                                    QStringLiteral("zoomOutButton"), QStringLiteral("fitButton"),
-                                   QStringLiteral("clearCursorsButton")};
+                                   QStringLiteral("clearCursorsButton"), QStringLiteral("groupButton")};
 
         for (const QString &name : names) {
             auto *button = tab.findChild<QToolButton *>(name);
@@ -2539,6 +2721,803 @@ private slots:
 
         if (after.width() == view->width()) {
             QVERIFY(after.pixelColor(20, kRuler + 2 * 28) != QColor(Qt::white));
+        }
+    }
+
+    /* Перечисление со словарём IDLE, RUN, STOP: для поиска и измерений. */
+    static SignalDesc runStopDesc()
+    {
+        auto dict = std::make_shared<EnumDict>();
+        SignalDesc desc;
+
+        dict->names = {{0, QStringLiteral("IDLE")}, {1, QStringLiteral("RUN")}, {2, QStringLiteral("STOP")}};
+        desc.kind = ValueKind::Enum;
+        desc.bitWidth = 8;
+        desc.dict = dict;
+
+        return desc;
+    }
+
+    static SignalDesc numberDesc(const double scale = 1.0, const QString &unit = QString())
+    {
+        SignalDesc desc;
+
+        desc.kind = ValueKind::Unsigned;
+        desc.bitWidth = 16;
+        desc.scale = scale;
+        desc.unit = unit;
+
+        return desc;
+    }
+
+    void cursorMeasurementsShowValuesDifferenceAndChanges()
+    {
+        Fixture f;
+        PlotTab tab(&f.registry);
+        WaveformView &view = *tab.view();
+        QSignalSpy status(&view, &WaveformView::statusChanged);
+
+        f.addDesc(QStringLiteral("N"), numberDesc(), {{2.0, 10}, {3.0, 12}, {4.0, 15}, {6.0, 7}});
+        f.addDesc(QStringLiteral("E"), runStopDesc(), {{2.0, 1}, {5.0, 2}});
+        f.addDesc(QStringLiteral("V"), numberDesc(0.5, QStringLiteral("V")), {{2.0, 10}, {4.0, 15}});
+        view.addSignals({QStringLiteral("T/G/N"), QStringLiteral("T/G/E"), QStringLiteral("T/G/V")});
+        view.setTimeMode(TimeMode::Pc);
+        tab.resize(kNameWidth + 1000 + 40, 300);
+        view.setView(0, 10000000);
+
+        /* Без курсоров и с одним - измерения нет. */
+        QCOMPARE(view.traceMeasureText(0), QString());
+        QCOMPARE(view.traceChangeCount(0), -1);
+        view.placeCursorAt(0, 2500000);
+        QCOMPARE(view.traceMeasureText(0), QString());
+
+        /* Оба курсора: значения, разность у чисел и смены между ними (3 с и 4 с). */
+        view.placeCursorAt(1, 4500000);
+        QCOMPARE(view.traceMeasureText(0), QStringLiteral("10 → 15 · Δ +5 · 2 смены"));
+        QCOMPARE(view.traceChangeCount(0), 2);
+        QCOMPARE(view.traceMeasureText(1), QStringLiteral("RUN → RUN · 0 смен"));
+        QCOMPARE(view.traceMeasureText(2), QStringLiteral("5 V → 7.5 V · Δ +2.5 V · 1 смена"));
+
+        /* Смена ровно на X2 считается, ровно на X1 - нет: между курсорами одна смена, со 2 до 5 с. */
+        view.placeCursorAt(0, 2000000);
+        view.placeCursorAt(1, 5000000);
+        QCOMPARE(view.traceMeasureText(1), QStringLiteral("RUN → STOP · 1 смена"));
+
+        /* X2 левее X1: разность - X2 минус X1, смены - между ними. */
+        view.placeCursorAt(0, 4500000);
+        view.placeCursorAt(1, 2500000);
+        QCOMPARE(view.traceMeasureText(0), QStringLiteral("15 → 10 · Δ -5 · 2 смены"));
+
+        /* До первого отсчёта значение неизвестно; появление значения - не смена. */
+        view.placeCursorAt(1, 1500000);
+        QCOMPARE(view.traceMeasureText(0), QStringLiteral("15 → — · 2 смены"));
+        QCOMPARE(view.traceChangeCount(0), 2);
+
+        /* Данные изменились - измерение пересчитано, хотя курсоры не двигались. */
+        view.placeCursorAt(0, 2500000);
+        view.placeCursorAt(1, 8500000);
+        QCOMPARE(view.traceChangeCount(0), 3);
+        f.registry.signal(f.registry.findSignal(QStringLiteral("T/G/N"))).series.append(8000000, 8000000, 20, f.generation);
+        QCOMPARE(view.traceChangeCount(0), 3);
+        f.registry.touch();
+        QCOMPARE(view.traceChangeCount(0), 4);
+
+        /* Выбранный луч - измерение целиком и в строке статуса; общий ΔT на месте. */
+        tab.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&tab));
+        view.placeCursorAt(0, 4500000);
+        view.placeCursorAt(1, 6500000);
+        sendPress(view, QPoint(40, nameY(0)));
+        sendRelease(view, QPoint(40, nameY(0)));
+        QVERIFY2(status.last()[0].toString().contains(QStringLiteral("ΔT = 2.00 с")), qPrintable(status.last()[0].toString()));
+        QVERIFY2(status.last()[0].toString().contains(QStringLiteral("G/N: 15 → 7, Δ -8 · 1 смена")),
+                 qPrintable(status.last()[0].toString()));
+
+        view.placeCursorAt(0, 2500000);
+        saveShot(tab, QStringLiteral("measure-dark"));
+        view.setDarkTheme(false);
+        saveShot(tab, QStringLiteral("measure-light"));
+    }
+
+    void changeCountOnLongHistoryUsesIndices()
+    {
+        Fixture f;
+        WaveformView view(&f.registry);
+        const int id = f.addDesc(QStringLiteral("N"), numberDesc(), {});
+        SignalSeries &series = f.registry.signal(id).series;
+
+        /* 200 тыс. смен между 1 и 9 с: каждые 40 мкс. */
+        for (int i = 0; i < 200000; i++) {
+            series.append(1000000 + TimeUs(i) * 40, 1000000 + TimeUs(i) * 40, i & 1, f.generation);
+        }
+
+        view.addSignals({QStringLiteral("T/G/N")});
+        view.setTimeMode(TimeMode::Pc);
+        view.placeCursorAt(0, 1000000);
+        view.placeCursorAt(1, 9000000);
+        QCOMPARE(view.traceChangeCount(0), 199999);
+
+        /*
+         * Сотня новых положений курсора: на каждое - деления пополам, а не проход истории.
+         * Проход по 200 тыс. отсчётов сто раз занял бы заметно больше 50 мс.
+         */
+        QElapsedTimer timer;
+
+        timer.start();
+
+        for (int k = 0; k < 100; k++) {
+            view.placeCursorAt(1, 9000000 - 20 - k * 40);
+            QCOMPARE(view.traceChangeCount(0), 199999 - k);
+        }
+
+        QVERIFY2(timer.elapsed() < 50, qPrintable(QString::number(timer.elapsed())));
+    }
+
+    void arrowKeysStepThroughValueChanges()
+    {
+        Fixture f;
+        WaveformView view(&f.registry);
+        InputShield shield(&view);
+        QSignalSpy status(&view, &WaveformView::statusChanged);
+
+        f.addDesc(QStringLiteral("N"), numberDesc(), {{2.0, 10}, {3.0, 12}, {4.0, 15}, {6.0, 7}});
+        view.addSignals({QStringLiteral("T/G/N")});
+        view.setTimeMode(TimeMode::Pc);
+        view.resize(kNameWidth + 1000 + 40, 300);
+        view.setView(0, 10000000);
+        view.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+        TimeUs t = 0;
+
+        /* Луч не выбран: курсор не ставится, в статусе подсказка. */
+        sendKey(view, Qt::Key_Right);
+        QVERIFY(!view.cursor(0));
+        QVERIFY(status.last()[0].toString().contains(QStringLiteral("Выберите луч")));
+
+        sendPress(view, QPoint(40, nameY(0)));
+        sendRelease(view, QPoint(40, nameY(0)));
+        QCOMPARE(view.selectedTrace(), 0);
+        QVERIFY(!status.last()[0].toString().contains(QStringLiteral("Выберите луч")));
+
+        /* Без X1 - от середины окна (5 с): правее смена на 6 с. */
+        sendKey(view, Qt::Key_Right);
+        QVERIFY(view.cursor(0, &t));
+        QCOMPARE(t, TimeUs(6000000));
+
+        /* Правее смен нет: курсор стоит, подсказка в статусе. */
+        sendKey(view, Qt::Key_Right);
+        QVERIFY(view.cursor(0, &t));
+        QCOMPARE(t, TimeUs(6000000));
+        QVERIFY(status.last()[0].toString().contains(QStringLiteral("Правее смен значения нет")));
+
+        sendKey(view, Qt::Key_Left);
+        QVERIFY(view.cursor(0, &t));
+        QCOMPARE(t, TimeUs(4000000));
+        sendKey(view, Qt::Key_Left);
+        QVERIFY(view.cursor(0, &t));
+        QCOMPARE(t, TimeUs(3000000));
+
+        /* Shift - то же для X2, X1 не трогается. */
+        sendKey(view, Qt::Key_Right, Qt::ShiftModifier);
+        QVERIFY(view.cursor(1, &t));
+        QCOMPARE(t, TimeUs(6000000));
+        QVERIFY(view.cursor(0, &t));
+        QCOMPARE(t, TimeUs(3000000));
+        sendKey(view, Qt::Key_Left, Qt::ShiftModifier);
+        QVERIFY(view.cursor(1, &t));
+        QCOMPARE(t, TimeUs(4000000));
+
+        /* Смена вне окна: окно встаёт на неё серединой, слежение выключено. */
+        view.setView(0, 1000000);
+        view.setFollow(true);
+        view.setView(0, 1000000);
+        sendKey(view, Qt::Key_Right);
+        QVERIFY(view.cursor(0, &t));
+        QCOMPARE(t, TimeUs(4000000));
+        QVERIFY(!view.follow());
+        QCOMPARE(view.viewStart(), TimeUs(3500000));
+        QCOMPARE(view.viewSpan(), TimeUs(1000000));
+
+        /* Смена в окне: окно стоит. */
+        view.setView(0, 10000000);
+        sendKey(view, Qt::Key_Right);
+        QVERIFY(view.cursor(0, &t));
+        QCOMPARE(t, TimeUs(6000000));
+        QCOMPARE(view.viewStart(), TimeUs(0));
+    }
+
+    void shiftDragZoomsToSelection()
+    {
+        StoppedRegistry registry(20000000);
+        WaveformView view(&registry);
+        InputShield shield(&view);
+
+        view.resize(kNameWidth + 1000 + 40, 300);
+        view.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+        QVERIFY(view.follow());
+
+        const TimeUs start = view.viewStart();
+        const TimeUs span = view.viewSpan();
+        const int y = 150;
+
+        /* Узкое выделение - дрогнувшая рука: окно не меняется, слежение идёт. */
+        sendPress(view, QPoint(kNameWidth + 100, y), Qt::LeftButton, Qt::ShiftModifier);
+        sendMove(view, QPoint(kNameWidth + 103, y), Qt::LeftButton, Qt::ShiftModifier);
+        sendRelease(view, QPoint(kNameWidth + 103, y), Qt::LeftButton, Qt::ShiftModifier);
+        QVERIFY(view.follow());
+        QCOMPARE(view.viewSpan(), span);
+
+        /* Esc посреди выделения отменяет его. */
+        sendPress(view, QPoint(kNameWidth + 100, y), Qt::LeftButton, Qt::ShiftModifier);
+        sendMove(view, QPoint(kNameWidth + 400, y), Qt::LeftButton, Qt::ShiftModifier);
+        sendKey(view, Qt::Key_Escape);
+        sendRelease(view, QPoint(kNameWidth + 400, y), Qt::LeftButton, Qt::ShiftModifier);
+        QVERIFY(view.follow());
+        QCOMPARE(view.viewSpan(), span);
+
+        /* Протяжка справа налево: окно - выделенный участок, слежение выключено, окно не сдвинуто протяжкой. */
+        const TimeUs from = timeAtX(view, kNameWidth + 200);
+        const TimeUs to = timeAtX(view, kNameWidth + 500);
+
+        sendPress(view, QPoint(kNameWidth + 500, y), Qt::LeftButton, Qt::ShiftModifier);
+        sendMove(view, QPoint(kNameWidth + 300, y), Qt::LeftButton, Qt::ShiftModifier);
+        sendMove(view, QPoint(kNameWidth + 200, y), Qt::LeftButton, Qt::ShiftModifier);
+        QCOMPARE(view.viewStart(), start);
+
+        const QImage image = view.grab().toImage();
+
+        if (image.width() == view.width()) {
+            /* Полупрозрачная полоса над пустым графиком: там уже не фон. */
+            QVERIFY(image.pixelColor(kNameWidth + 350, y) != image.pixelColor(kNameWidth + 700, y));
+        }
+
+        saveShot(view, QStringLiteral("selection"));
+        sendRelease(view, QPoint(kNameWidth + 200, y), Qt::LeftButton, Qt::ShiftModifier);
+        QVERIFY(!view.follow());
+        QCOMPARE(view.viewStart(), from);
+        QCOMPARE(view.viewSpan(), to - from);
+
+        /* Отпускание досталось не нам: движение без кнопки выделение отменяет. */
+        const TimeUs zoomed = view.viewSpan();
+
+        sendPress(view, QPoint(kNameWidth + 100, y), Qt::LeftButton, Qt::ShiftModifier);
+        sendMove(view, QPoint(kNameWidth + 600, y), Qt::LeftButton, Qt::ShiftModifier);
+        sendMove(view, QPoint(kNameWidth + 610, y), Qt::NoButton);
+        sendRelease(view, QPoint(kNameWidth + 610, y));
+        QCOMPARE(view.viewSpan(), zoomed);
+
+        /* Без Shift левая кнопка по-прежнему сдвигает окно. */
+        const TimeUs before = view.viewStart();
+
+        sendPress(view, QPoint(kNameWidth + 500, y));
+        sendMove(view, QPoint(kNameWidth + 510, y), Qt::LeftButton);
+        sendMove(view, QPoint(kNameWidth + 600, y), Qt::LeftButton);
+        sendRelease(view, QPoint(kNameWidth + 600, y));
+        QVERIFY(view.viewStart() < before);
+        QCOMPARE(view.viewSpan(), zoomed);
+    }
+
+    void groupingKeepsDeviceTracesTogether()
+    {
+        Fixture f;
+        PlotTab tab(&f.registry);
+        WaveformView &view = *tab.view();
+        InputShield shield(&view);
+        const QString a = QStringLiteral("T/G/A");
+        const QString b = QStringLiteral("U/G/B");
+        const QString c = QStringLiteral("T/G/C");
+        const QString d = QStringLiteral("U/G/D");
+
+        f.add(QStringLiteral("A"), ValueKind::Enum, 1, 2);
+        f.addOn(QStringLiteral("U"), QStringLiteral("B"), {{2.0, 1}, {6.0, 3}});
+        f.add(QStringLiteral("C"), ValueKind::Bool, 0, 1);
+        f.addOn(QStringLiteral("U"), QStringLiteral("D"), {{3.0, 5}});
+        view.addSignals({a, b, c, d});
+        view.setTimeMode(TimeMode::Pc);
+        tab.resize(kNameWidth + 1000 + 40, 400);
+        view.setView(0, 10000000);
+        tab.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&tab));
+
+        auto *button = tab.findChild<QToolButton *>(QStringLiteral("groupButton"));
+
+        QVERIFY(button);
+        QVERIFY(button->isCheckable());
+        QVERIFY(!button->icon().isNull());
+        QVERIFY(!view.grouped());
+
+        /* Без группировки - как раньше: строки по порядку списка, заголовков нет, имена полные. */
+        QCOMPARE(view.traceRect(1).top(), view.traceRect(0).bottom() + 1);
+        QVERIFY(view.groupHeaderRect(QStringLiteral("T")).isEmpty());
+        QCOMPARE(view.traceDisplayName(0), a);
+
+        button->click();
+        QVERIFY(view.grouped());
+
+        /* Заголовок T, A, C, заголовок U, B, D: группы - в порядке первого луча устройства. */
+        const QRect headerT = view.groupHeaderRect(QStringLiteral("T"));
+        const QRect headerU = view.groupHeaderRect(QStringLiteral("U"));
+
+        QCOMPARE(headerT.top(), kRuler);
+        QCOMPARE(view.traceRect(0).top(), headerT.bottom() + 1);
+        QCOMPARE(view.traceRect(2).top(), view.traceRect(0).bottom() + 1);
+        QCOMPARE(headerU.top(), view.traceRect(2).bottom() + 1);
+        QCOMPARE(view.traceRect(1).top(), headerU.bottom() + 1);
+        QCOMPARE(view.traceRect(3).top(), view.traceRect(1).bottom() + 1);
+
+        /* Сам список лучей не переставлен: его и сохраняют в рабочем пространстве. */
+        QCOMPARE(view.tracePaths(), QStringList({a, b, c, d}));
+        QCOMPARE(view.traceDisplayName(0), QStringLiteral("G/A"));
+
+        /* Строка луча ведёт к своему лучу: щелчок по имени B выбирает B. */
+        sendPress(view, QPoint(40, view.traceRect(1).center().y()));
+        sendRelease(view, QPoint(40, view.traceRect(1).center().y()));
+        QCOMPARE(view.selectedTrace(), 1);
+        saveShot(tab, QStringLiteral("grouped-dark"));
+
+        /* Щелчок по заголовку сворачивает группу в одну строку; выбранный в ней луч перестаёт быть выбранным. */
+        sendPress(view, QPoint(40, headerU.center().y()));
+        sendRelease(view, QPoint(40, headerU.center().y()));
+        QVERIFY(view.groupCollapsed(QStringLiteral("U")));
+        QVERIFY(view.traceRect(1).isEmpty());
+        QVERIFY(view.traceRect(3).isEmpty());
+        QCOMPARE(view.groupHeaderRect(QStringLiteral("U")), headerU);
+        QCOMPARE(view.selectedTrace(), -1);
+        saveShot(tab, QStringLiteral("grouped-collapsed"));
+
+        sendPress(view, QPoint(40, headerU.center().y()));
+        sendRelease(view, QPoint(40, headerU.center().y()));
+        QVERIFY(!view.groupCollapsed(QStringLiteral("U")));
+        QCOMPARE(view.traceRect(1).top(), headerU.bottom() + 1);
+
+        /* D - над B: перестановка внутри группы. */
+        const auto drag = [&view](const int row, const int y) {
+            const int from = view.traceRect(row).center().y();
+
+            sendPress(view, QPoint(40, from));
+            sendMove(view, QPoint(40, (from + y) / 2), Qt::LeftButton);
+            sendMove(view, QPoint(40, y), Qt::LeftButton);
+            sendRelease(view, QPoint(40, y));
+        };
+
+        /* Лучи меняются местами в списке только на местах своей группы: чужие лучи и порядок групп не трогаются. */
+        drag(3, view.traceRect(1).top() + 3);
+        QCOMPARE(view.tracePaths(), QStringList({a, d, c, b}));
+        QCOMPARE(view.selectedTrace(), 1);
+        QVERIFY(view.traceRect(1).top() < view.traceRect(3).top());
+
+        /* A утащили в группу U: он остаётся в своей группе, в её конце; группа T по-прежнему первая. */
+        drag(0, view.traceRect(3).bottom() - 2);
+        QCOMPARE(view.tracePaths(), QStringList({c, d, a, b}));
+        QCOMPARE(view.selectedTrace(), 2);
+        QCOMPARE(view.groupHeaderRect(QStringLiteral("T")).top(), kRuler);
+        QVERIFY(view.traceRect(0).top() < view.traceRect(2).top());
+        QVERIFY(view.traceRect(2).bottom() < view.groupHeaderRect(QStringLiteral("U")).top());
+
+        /* Список восстанавливается в тот же вид. */
+        const QVector<TraceConfig> configs = view.traceConfigs();
+        const QRect before = view.traceRect(2);
+
+        view.setTraceConfigs(configs);
+        QCOMPARE(view.tracePaths(), QStringList({c, d, a, b}));
+        QCOMPARE(view.traceRect(2), before);
+
+        /* Выключили - всё по списку, без заголовков; имена снова полные (устройства разные). */
+        button->click();
+        QVERIFY(!view.grouped());
+        QCOMPARE(view.traceRect(0).top(), kRuler);
+        QCOMPARE(view.traceRect(3).top(), view.traceRect(2).bottom() + 1);
+        QCOMPARE(view.traceDisplayName(0), c);
+    }
+
+    void shortNamesForSingleDeviceWithFullPathInTooltip()
+    {
+        Fixture f;
+        WaveformView view(&f.registry);
+
+        f.add(QStringLiteral("A"), ValueKind::Unsigned, 1, 2);
+        view.addSignals({QStringLiteral("T/G/A"), QStringLiteral("T/K_OK/STATE")});
+        view.resize(kNameWidth + 600, 300);
+        view.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+        /* Устройство у всех одно: имя без него. */
+        QCOMPARE(view.traceDisplayName(0), QStringLiteral("G/A"));
+        QCOMPARE(view.traceDisplayName(1), QStringLiteral("K_OK/STATE"));
+
+        /* Полный путь - в подсказке над именем. */
+        const QPoint pos(40, nameY(1));
+        QHelpEvent help(QEvent::ToolTip, pos, view.mapToGlobal(pos));
+
+        QApplication::sendEvent(&view, &help);
+        QTRY_VERIFY(QToolTip::isVisible());
+        QCOMPARE(QToolTip::text(), QStringLiteral("T/K_OK/STATE"));
+        QToolTip::hideText();
+        saveShot(view, QStringLiteral("short-names"));
+
+        /* Появилось второе устройство - имена полные. */
+        view.addSignals({QStringLiteral("U/G/B")});
+        QCOMPARE(view.traceDisplayName(0), QStringLiteral("T/G/A"));
+        QCOMPARE(view.traceDisplayName(2), QStringLiteral("U/G/B"));
+
+        /* Группировка: устройство написано в заголовке, в именах его нет. */
+        view.setGrouped(true);
+        QCOMPARE(view.traceDisplayName(2), QStringLiteral("G/B"));
+    }
+
+    void findValueStartFindsSegmentStarts()
+    {
+        Fixture f;
+        const int e = f.addDesc(QStringLiteral("E"), runStopDesc(), {{2.0, 1}, {3.0, 2}, {4.0, 1}, {6.0, 0}});
+        const int n = f.addDesc(QStringLiteral("N"), numberDesc(0.5, QStringLiteral("V")),
+                                {{2.0, 20}, {3.0, 24}, {4.0, 30}, {6.0, 14}});
+        const int t = f.addText(QStringLiteral("S"), {{2.0, QStringLiteral("alpha")}, {3.0, QStringLiteral("beta")},
+                                                     {4.0, QStringLiteral("Alphabet")}});
+        const DeviceClock &clock = f.registry.device(0).clock;
+        TimeUs found = 0;
+
+        const auto find = [&](const int id, const ValueQuery &query, const double from, const bool forward,
+                              const bool inclusive) -> double {
+            const SignalInfo &s = f.registry.signal(id);
+            const TraceReader reader(s.series, clock, TimeMode::Pc);
+
+            if (!findValueStart(reader, s, query, static_cast<TimeUs>(from * 1e6), forward, inclusive, found)) {
+                return -1.0;
+            }
+
+            return static_cast<double>(found) / 1e6;
+        };
+
+        /* Перечисление: RUN на 2 и 4 с. */
+        ValueQuery run;
+
+        run.code = 1;
+        QCOMPARE(find(e, run, 0.0, true, false), 2.0);
+        QCOMPARE(find(e, run, 2.0, true, true), 2.0);
+        QCOMPARE(find(e, run, 2.0, true, false), 4.0);
+        QCOMPARE(find(e, run, 4.0, true, false), -1.0);
+        QCOMPARE(find(e, run, 5.0, false, false), 4.0);
+        QCOMPARE(find(e, run, 4.0, false, false), 2.0);
+        QCOMPARE(find(e, run, 4.0, false, true), 4.0);
+
+        /* "Не RUN": STOP на 3 с, IDLE на 6 с. */
+        run.op = ValueQuery::Op::NotEqual;
+        QCOMPARE(find(e, run, 0.0, true, false), 3.0);
+        QCOMPARE(find(e, run, 3.0, true, false), 6.0);
+
+        /* Числа - в показываемых единицах (0.5 В на код): 10, 12, 15, 7 В. */
+        ValueQuery number;
+
+        number.op = ValueQuery::Op::Greater;
+        number.number = 11.0;
+
+        /* Больше 11 В - с 3 с; на 4 с отрезок продолжается, нового начала там нет. */
+        QCOMPARE(find(n, number, 0.0, true, false), 3.0);
+        QCOMPARE(find(n, number, 3.0, true, false), -1.0);
+
+        number.op = ValueQuery::Op::Less;
+        QCOMPARE(find(n, number, 2.5, true, false), 6.0);
+        QCOMPARE(find(n, number, 6.0, false, false), 2.0);
+
+        number.op = ValueQuery::Op::Equal;
+        number.number = 12.0;
+        QCOMPARE(find(n, number, 0.0, true, false), 3.0);
+        number.number = 15.0;
+        QCOMPARE(find(n, number, 0.0, true, false), 4.0);
+        number.number = 7.0;
+        QCOMPARE(find(n, number, 0.0, true, false), 6.0);
+        number.op = ValueQuery::Op::NotEqual;
+        number.number = 10.0;
+        QCOMPARE(find(n, number, 0.0, true, false), 3.0);
+
+        /* Текст: подстрока без учёта регистра. */
+        ValueQuery text;
+
+        text.op = ValueQuery::Op::Contains;
+        text.text = QStringLiteral("ALPHA");
+        QCOMPARE(find(t, text, 0.0, true, false), 2.0);
+        QCOMPARE(find(t, text, 2.0, true, false), 4.0);
+        text.text = QStringLiteral("gamma");
+        QCOMPARE(find(t, text, 0.0, true, false), -1.0);
+    }
+
+    void findValueMovesX1AndShowsIt()
+    {
+        Fixture f;
+        WaveformView view(&f.registry);
+        QSignalSpy status(&view, &WaveformView::statusChanged);
+
+        f.addDesc(QStringLiteral("E"), runStopDesc(), {{2.0, 1}, {3.0, 2}, {4.0, 1}, {6.0, 2}});
+        view.addSignals({QStringLiteral("T/G/E")});
+        view.setTimeMode(TimeMode::Pc);
+        view.resize(kNameWidth + 1000 + 40, 300);
+        view.setView(0, 1000000);
+
+        ValueQuery stop;
+        TimeUs t = 0;
+
+        stop.code = 2;
+
+        /* Без X1 - от начала окна; найденное вне окна - окно встаёт на него серединой. */
+        QVERIFY(view.findValue(0, stop, true));
+        QVERIFY(view.cursor(0, &t));
+        QCOMPARE(t, TimeUs(3000000));
+        QCOMPARE(view.viewStart(), TimeUs(2500000));
+        QVERIFY(!view.follow());
+
+        QVERIFY(view.findValue(0, stop, true));
+        QVERIFY(view.cursor(0, &t));
+        QCOMPARE(t, TimeUs(6000000));
+
+        /* Дальше нет: X1 на месте, сообщение в статусе. */
+        QVERIFY(!view.findValue(0, stop, true));
+        QVERIFY(view.cursor(0, &t));
+        QCOMPARE(t, TimeUs(6000000));
+        QVERIFY2(status.last()[0].toString().contains(QStringLiteral("такого значения нет")),
+                 qPrintable(status.last()[0].toString()));
+
+        QVERIFY(view.findValue(0, stop, false));
+        QVERIFY(view.cursor(0, &t));
+        QCOMPARE(t, TimeUs(3000000));
+        QVERIFY(!status.last()[0].toString().contains(QStringLiteral("такого значения нет")));
+    }
+
+    void findDialogFromTraceMenu()
+    {
+        Fixture f;
+        WaveformView view(&f.registry);
+
+        f.addDesc(QStringLiteral("E"), runStopDesc(), {{2.0, 1}, {3.0, 2}, {4.0, 1}, {6.0, 2}});
+        f.addDesc(QStringLiteral("N"), numberDesc(0.5, QStringLiteral("V")), {{2.0, 20}, {3.0, 24}, {4.0, 30}});
+        view.addSignals({QStringLiteral("T/G/E"), QStringLiteral("T/G/N")});
+        view.setTimeMode(TimeMode::Pc);
+        view.resize(kNameWidth + 1000 + 40, 300);
+        view.setView(0, 10000000);
+        view.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+        /* Меню луча по правой кнопке на имени: "Найти значение..." открывает диалог. */
+        chooseMenuItem(QStringLiteral("Найти значение"));
+        sendPress(view, QPoint(40, nameY(0)), Qt::RightButton);
+        sendRelease(view, QPoint(40, nameY(0)), Qt::RightButton);
+
+        QDialog *dialog = nullptr;
+
+        QTRY_VERIFY((dialog = view.findChild<QDialog *>(QStringLiteral("findValueDialog"))) != nullptr);
+
+        /* У перечисления - список имён значений. */
+        auto *values = dialog->findChild<QComboBox *>(QStringLiteral("findValues"));
+
+        QVERIFY(values && values->isVisibleTo(dialog));
+        QCOMPARE(values->count(), 3);
+        values->setCurrentIndex(values->findText(QStringLiteral("STOP (2)")));
+        QVERIFY(values->currentIndex() >= 0);
+
+        dialog->findChild<QPushButton *>(QStringLiteral("findNext"))->click();
+
+        TimeUs t = 0;
+
+        QVERIFY(view.cursor(0, &t));
+        QCOMPARE(t, TimeUs(3000000));
+        dialog->findChild<QPushButton *>(QStringLiteral("findNext"))->click();
+        QVERIFY(view.cursor(0, &t));
+        QCOMPARE(t, TimeUs(6000000));
+        dialog->findChild<QPushButton *>(QStringLiteral("findNext"))->click();
+        QVERIFY(!dialog->findChild<QLabel *>(QStringLiteral("findMessage"))->text().isEmpty());
+        dialog->findChild<QPushButton *>(QStringLiteral("findPrevious"))->click();
+        QVERIFY(view.cursor(0, &t));
+        QCOMPARE(t, TimeUs(3000000));
+        dialog->close();
+        QTRY_VERIFY(!view.findChild<QDialog *>(QStringLiteral("findValueDialog")));
+
+        /* У чисел - условие и число в показываемых единицах, дробь и через запятую. */
+        view.clearCursors();
+        chooseMenuItem(QStringLiteral("Найти значение"));
+        sendPress(view, QPoint(40, nameY(1)), Qt::RightButton);
+        sendRelease(view, QPoint(40, nameY(1)), Qt::RightButton);
+        QTRY_VERIFY((dialog = view.findChild<QDialog *>(QStringLiteral("findValueDialog"))) != nullptr);
+
+        auto *op = dialog->findChild<QComboBox *>(QStringLiteral("findOp"));
+        auto *input = dialog->findChild<QLineEdit *>(QStringLiteral("findInput"));
+
+        QVERIFY(op && input);
+        op->setCurrentIndex(op->findText(QStringLiteral(">")));
+        input->setText(QStringLiteral("12,5"));
+        dialog->findChild<QPushButton *>(QStringLiteral("findNext"))->click();
+        QVERIFY(view.cursor(0, &t));
+        QCOMPARE(t, TimeUs(4000000));
+
+        input->setText(QStringLiteral("abc"));
+        dialog->findChild<QPushButton *>(QStringLiteral("findPrevious"))->click();
+        QCOMPARE(dialog->findChild<QLabel *>(QStringLiteral("findMessage"))->text(), QStringLiteral("Введите число"));
+        dialog->close();
+    }
+
+    void bookmarksArePlacedNavigatedAndCleared()
+    {
+        Fixture f;
+        PlotTab tab(&f.registry);
+        WaveformView &view = *tab.view();
+        InputShield shield(&view);
+        QSignalSpy changed(&view, &WaveformView::bookmarksChanged);
+
+        f.add(QStringLiteral("A"), ValueKind::Enum, 1, 2);
+        view.addSignals({QStringLiteral("T/G/A")});
+        view.setTimeMode(TimeMode::Pc);
+        tab.resize(kNameWidth + 1000 + 40, 250);
+        view.setView(0, 2000000);
+        tab.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&tab));
+
+        /* По времени, независимо от порядка добавления. */
+        QCOMPARE(view.addBookmark(7000000, QStringLiteral("конец")), 0);
+        QCOMPARE(view.addBookmark(3000000, QStringLiteral("начало")), 0);
+        QCOMPARE(view.bookmarks().size(), 2);
+        QCOMPARE(view.bookmarks()[1].label, QStringLiteral("конец"));
+        QCOMPARE(changed.count(), 2);
+
+        /* Ctrl+стрелки: окно серединой на закладку, слежение выключено. */
+        view.setFollow(true);
+        view.setView(0, 2000000);
+        sendKey(view, Qt::Key_Right, Qt::ControlModifier);
+        QCOMPARE(view.viewStart(), TimeUs(2000000));
+        QVERIFY(!view.follow());
+        sendKey(view, Qt::Key_Right, Qt::ControlModifier);
+        QCOMPARE(view.viewStart(), TimeUs(6000000));
+        sendKey(view, Qt::Key_Right, Qt::ControlModifier);
+        QCOMPARE(view.viewStart(), TimeUs(6000000));
+        sendKey(view, Qt::Key_Left, Qt::ControlModifier);
+        QCOMPARE(view.viewStart(), TimeUs(2000000));
+
+        /* Ctrl со стрелкой курсоры не трогает. */
+        QVERIFY(!view.cursor(0));
+
+        /* B ставит закладку в X1, с подписью из запроса. */
+        view.setView(0, 10000000);
+        view.placeCursorAt(0, 5000000);
+        answerInputDialog(QStringLiteral("пуск"));
+        sendKey(view, Qt::Key_B);
+        QCOMPARE(view.bookmarks().size(), 3);
+        QCOMPARE(view.bookmarks()[1].time, TimeUs(5000000));
+        QCOMPARE(view.bookmarks()[1].label, QStringLiteral("пуск"));
+
+        /* Двойной щелчок по шкале - закладка там (подпись можно не давать), X1 остаётся, где был. */
+        view.addBookmark(5100000, QStringLiteral("очень длинная подпись, которая не помещается до соседа"));
+
+        const int x = kNameWidth + 800;
+        const TimeUs at = timeAtX(view, x);
+
+        answerInputDialog(QString());
+        sendPress(view, QPoint(x, 10));
+        sendRelease(view, QPoint(x, 10));
+        sendMouse(view, QEvent::MouseButtonDblClick, QPoint(x, 10), Qt::LeftButton);
+        sendRelease(view, QPoint(x, 10));
+
+        TimeUs t = 0;
+
+        QCOMPARE(view.bookmarks().size(), 5);
+        QCOMPARE(view.bookmarks()[4].time, at);
+        QVERIFY(view.bookmarks()[4].label.isEmpty());
+        QVERIFY(view.cursor(0, &t));
+        QCOMPARE(t, TimeUs(5000000));
+
+        const QImage image = view.grab().toImage();
+
+        if (image.width() == view.width()) {
+            /* Флажок на шкале: цвет закладки, а не шкалы. */
+            QVERIFY(image.pixelColor(x + 3, 3) != image.pixelColor(x + 40, 3));
+        }
+
+        saveShot(tab, QStringLiteral("bookmarks-dark"));
+        view.setDarkTheme(false);
+        saveShot(tab, QStringLiteral("bookmarks-light"));
+        view.setDarkTheme(true);
+
+        /* Правая кнопка по флажку - меню закладки, курсор X2 при этом не ставится. */
+        chooseMenuItem(QStringLiteral("Удалить"));
+        sendPress(view, QPoint(x + 2, 6), Qt::RightButton);
+        sendRelease(view, QPoint(x + 2, 6), Qt::RightButton);
+        QTRY_COMPARE(view.bookmarks().size(), 4);
+        QVERIFY(!view.cursor(1));
+
+        /* Правая кнопка по шкале мимо флажков по-прежнему ставит X2. */
+        sendPress(view, QPoint(kNameWidth + 50, 20), Qt::RightButton);
+        sendRelease(view, QPoint(kNameWidth + 50, 20), Qt::RightButton);
+        QVERIFY(view.cursor(1));
+
+        view.renameBookmark(0, QStringLiteral("старт"));
+        QCOMPARE(view.bookmarks()[0].label, QStringLiteral("старт"));
+        view.removeBookmark(0);
+        QCOMPARE(view.bookmarks().size(), 3);
+
+        /* Новый захват: закладки снимаются, как курсоры. */
+        f.registry.reset();
+        QVERIFY(view.bookmarks().isEmpty());
+        QVERIFY(!view.cursor(0));
+    }
+
+    void lightThemeRepaintsWithOwnColors()
+    {
+        Fixture f;
+        PlotTab tab(&f.registry);
+        WaveformView &view = *tab.view();
+
+        f.add(QStringLiteral("A"), ValueKind::Enum, 1, 2);
+        f.add(QStringLiteral("B"), ValueKind::Bool, 0, 1);
+        f.add(QStringLiteral("C"), ValueKind::Unsigned, 3, 4);
+        f.addDesc(QStringLiteral("F"), [] {
+            SignalDesc desc;
+
+            desc.kind = ValueKind::Float;
+            desc.bitWidth = 64;
+            return desc;
+        }(), {{2.0, encodeDouble(1.5)}, {4.0, encodeDouble(-2.0)}, {6.0, encodeDouble(0.5)}});
+        f.addOn(QStringLiteral("U"), QStringLiteral("D"), {{2.5, 1}, {7.0, 2}});
+        view.addSignals({QStringLiteral("T/G/A"), QStringLiteral("T/G/B"), QStringLiteral("T/G/C"),
+                         QStringLiteral("T/G/F"), QStringLiteral("U/G/D")});
+        view.setTimeMode(TimeMode::Pc);
+        tab.resize(kNameWidth + 1000 + 40, 330);
+        view.setView(0, 10000000);
+        view.placeCursorAt(0, 2500000);
+        view.placeCursorAt(1, 5500000);
+        view.addBookmark(8000000, QStringLiteral("метка"));
+        tab.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&tab));
+
+        QVERIFY(view.darkTheme());
+
+        /* Справа внизу пустой график: там фон. */
+        const QPoint empty(view.width() - 60, view.height() - 40);
+        const QImage dark = view.grab().toImage();
+
+        saveShot(tab, QStringLiteral("theme-dark"));
+        view.setDarkTheme(false);
+        QVERIFY(!view.darkTheme());
+
+        const QImage light = view.grab().toImage();
+
+        saveShot(tab, QStringLiteral("theme-light"));
+
+        if (dark.width() == view.width()) {
+            QCOMPARE(dark.pixelColor(empty), QColor(0x1b, 0x1d, 0x21));
+            QVERIFY(light.pixelColor(empty).lightness() > 230);
+        }
+
+        /* У светлой темы свои цвета состояний, темнее; тёмная - прежний ряд. */
+        for (qint64 v = 0; v < 12; v++) {
+            QCOMPARE(stateValueColor(v), stateValueColor(v, true));
+            QVERIFY(stateValueColor(v, false).lightness() < stateValueColor(v, true).lightness() || v == 0);
+        }
+
+        QVERIFY(stateValueColor(1, false) != stateValueColor(2, false));
+
+        /* Значки панели перерисовываются при смене палитры (смена темы окна). */
+        auto *group = tab.findChild<QToolButton *>(QStringLiteral("groupButton"));
+        const qint64 before = group->icon().cacheKey();
+        QPalette palette = tab.palette();
+
+        palette.setColor(QPalette::ButtonText, QColor(0x10, 0x20, 0x30));
+        tab.setPalette(palette);
+        QVERIFY(group->icon().cacheKey() != before);
+        QVERIFY(!group->icon().isNull());
+    }
+
+    void plotTabHasHelpWithAllControls()
+    {
+        StoppedRegistry registry(20000000);
+        PlotTab tab(&registry);
+        auto *help = tab.findChild<QToolButton *>(QStringLiteral("helpButton"));
+
+        QVERIFY(help);
+        QCOMPARE(help->text(), QStringLiteral("?"));
+
+        const QString tip = help->toolTip();
+
+        for (const char *word : {"колесо", "Shift", "Ctrl", "B -", "Delete", "Esc", "Alt", "двойной щелчок",
+                                 "Найти значение", "заголовку группы", "правая кнопка"}) {
+            QVERIFY2(tip.contains(QString::fromUtf8(word)), word);
         }
     }
 

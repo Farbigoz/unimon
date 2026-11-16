@@ -2,16 +2,27 @@
 
 #include "core/timeformat.h"
 
+#include <QComboBox>
 #include <QDateTime>
+#include <QDialog>
 #include <QDragEnterEvent>
+#include <QHBoxLayout>
+#include <QHelpEvent>
+#include <QInputDialog>
 #include <QKeyEvent>
+#include <QLabel>
+#include <QLineEdit>
 #include <QMenu>
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPointer>
+#include <QPushButton>
 #include <QScrollBar>
 #include <QSignalBlocker>
 #include <QTimer>
+#include <QToolTip>
+#include <QVBoxLayout>
 #include <QWheelEvent>
 
 #include <algorithm>
@@ -49,7 +60,16 @@ constexpr int kIdleFrameDivider = 3;
 constexpr int kRowDragPx = 4;
 constexpr int kAutoScrollMs = 30;
 constexpr int kAutoScrollZone = 20;
-const QColor kDropLine(0xff, 0xff, 0xff);
+
+/* Строка-заголовок группы: ниже строки луча, чтобы группы не съедали место. */
+constexpr int kHeaderHeight = 20;
+
+/* Выделение участка уже стольких пикселей - скорее дрогнувшая рука, чем выбор масштаба. */
+constexpr int kMinSelectPx = 5;
+
+/* Флажок закладки на шкале: верхняя половина шкалы, подпись не шире этого. */
+constexpr int kFlagHeight = 13;
+constexpr int kFlagMaxWidth = 160;
 
 constexpr TimeUs kMinSpan = 100;
 constexpr TimeUs kMaxSpan = TimeUs(7) * 24 * 3600 * 1000000;
@@ -60,30 +80,40 @@ constexpr TimeUs kHoldUs = 3000000;
 /* Насколько "сейчас" может обгонять конец приёма живого устройства из-за задержки доставки. */
 constexpr TimeUs kEdgeSlackUs = 500000;
 
-/* Экран диаграмм тёмный всегда, как у логического анализатора, независимо от темы системы. */
-const QColor kBackground(0x1b, 0x1d, 0x21);
-const QColor kPanel(0x23, 0x26, 0x2b);
-const QColor kSelected(0x2f, 0x3b, 0x52);
-const QColor kGrid(0x30, 0x34, 0x3b);
-const QColor kText(0xd0, 0xd3, 0xd8);
-const QColor kDim(0x84, 0x89, 0x92);
-const QColor kGap(0x5a, 0x5e, 0x66);
-const QColor kRestart(0xe0, 0x6c, 0x75);
-const QColor kCursor[2] = {QColor(0xff, 0xd2, 0x4a), QColor(0x4a, 0xd2, 0xff)};
+/*
+ * Цвета лучей. Тёмная тема - как у логического анализатора; у светлой те же
+ * оттенки темнее, иначе жёлтое и бирюзовое на белом не читаются. Номер цвета
+ * луча общий для обеих тем: при смене темы луч остаётся "своего" цвета.
+ */
+constexpr int kPaletteSize = 8;
 
-const QColor kPalette[] = {
+const QColor kDarkPalette[kPaletteSize] = {
     QColor(0x6c, 0xc0, 0x4a), QColor(0x4a, 0xa3, 0xf0), QColor(0xf0, 0xa0, 0x4a), QColor(0xc6, 0x78, 0xdd),
     QColor(0x56, 0xc7, 0xc1), QColor(0xe5, 0xc0, 0x7b), QColor(0xe0, 0x6c, 0x75), QColor(0x9a, 0xa0, 0xa6),
 };
 
-/* Цвета состояний хорошо различимы на тёмном фоне; значение выбирает номер по кругу. */
-const QColor kStatePalette[] = {
+const QColor kLightPalette[kPaletteSize] = {
+    QColor(0x2e, 0x8b, 0x1f), QColor(0x1f, 0x6f, 0xc4), QColor(0xc0, 0x62, 0x00), QColor(0x93, 0x3d, 0xbf),
+    QColor(0x0f, 0x86, 0x80), QColor(0x9a, 0x74, 0x00), QColor(0xc4, 0x34, 0x3e), QColor(0x5f, 0x66, 0x70),
+};
+
+/* Цвета состояний хорошо различимы на своём фоне; значение выбирает номер по кругу. */
+constexpr int kStatePaletteSize = 10;
+
+const QColor kDarkStatePalette[kStatePaletteSize] = {
     QColor(0x4a, 0xa3, 0xf0), QColor(0x6c, 0xc0, 0x4a), QColor(0xf0, 0xa0, 0x4a), QColor(0xc6, 0x78, 0xdd),
     QColor(0x56, 0xc7, 0xc1), QColor(0xe0, 0x6c, 0x75), QColor(0xf0, 0xe0, 0x4a), QColor(0xe8, 0x7a, 0xc0),
     QColor(0xb8, 0x86, 0x5a), QColor(0x7a, 0x8c, 0xff),
 };
-constexpr int kStatePaletteSize = static_cast<int>(sizeof(kStatePalette) / sizeof(kStatePalette[0]));
-const QColor kStateZero(0x6e, 0x73, 0x7b);
+
+const QColor kLightStatePalette[kStatePaletteSize] = {
+    QColor(0x1f, 0x6f, 0xc4), QColor(0x2e, 0x8b, 0x1f), QColor(0xc0, 0x62, 0x00), QColor(0x93, 0x3d, 0xbf),
+    QColor(0x0f, 0x86, 0x80), QColor(0xc4, 0x34, 0x3e), QColor(0x94, 0x84, 0x00), QColor(0xc0, 0x36, 0x8c),
+    QColor(0x86, 0x58, 0x2c), QColor(0x40, 0x52, 0xd6),
+};
+
+const QColor kDarkStateZero(0x6e, 0x73, 0x7b);
+const QColor kLightStateZero(0x8c, 0x92, 0x9b);
 
 template <class Event>
 QPoint eventPos(const Event *event)
@@ -274,18 +304,196 @@ QString formatScaleDuration(const TimeUs us)
     return QString();
 }
 
+/* Русское "смена" при числе n: 1 смена, 2 смены, 5 смен, 21 смена. */
+QString changesText(const int n)
+{
+    const int tens = n % 100;
+    const int ones = n % 10;
+    const char *word = "смен";
+
+    if (tens < 11 || tens > 14) {
+        if (ones == 1) {
+            word = "смена";
+        } else if (ones >= 2 && ones <= 4) {
+            word = "смены";
+        }
+    }
+
+    return QStringLiteral("%1 %2").arg(n).arg(QString::fromUtf8(word));
+}
+
+/* Разность чисел для измерения: всегда со знаком, чтобы было видно направление. */
+QString signedNumber(const SignalInfo &signal, const double delta)
+{
+    /* Ноль без знака: и "-0", и "+0" сбивали бы с толку. */
+    if (delta == 0.0) {
+        return Registry::formatNumber(signal, 0.0);
+    }
+
+    const QString text = Registry::formatNumber(signal, delta);
+
+    return delta > 0.0 ? QLatin1Char('+') + text : text;
+}
+
+/* У каких сигналов есть разность значений: у чисел. Бит, перечисление и строка - состояния. */
+bool hasDifference(const SignalInfo &signal)
+{
+    return signal.kind == ValueKind::Unsigned || signal.kind == ValueKind::Signed || signal.kind == ValueKind::Float;
+}
+
+/* Мельче шрифт для двух строк измерения в строке луча. */
+QFont smallerFont(QFont font)
+{
+    if (font.pointSizeF() > 0) {
+        font.setPointSizeF(font.pointSizeF() * 0.85);
+    } else if (font.pixelSize() > 0) {
+        font.setPixelSize(qMax(8, font.pixelSize() * 85 / 100));
+    }
+
+    return font;
+}
+
 } // namespace
+
+/* Цвета одной темы графика. */
+struct WaveformView::Colors {
+    QColor background;
+    QColor panel;
+    QColor header;
+    QColor selected;
+    QColor grid;
+    QColor text;
+    QColor dim;
+    QColor gap;
+    QColor restart;
+    QColor cursor[2];
+    QColor cursorText;
+    QColor dropLine;
+    QColor hoverLine;
+    QColor selection;
+    QColor bookmark;
+    QColor bookmarkText;
+    const QColor *palette;
+};
+
+const WaveformView::Colors &WaveformView::colors() const
+{
+    /* Тёмная тема - прежний вид, светлая - для печати и светлого оформления окна. */
+    static const Colors dark = {
+        QColor(0x1b, 0x1d, 0x21), QColor(0x23, 0x26, 0x2b), QColor(0x2a, 0x2e, 0x35), QColor(0x2f, 0x3b, 0x52),
+        QColor(0x30, 0x34, 0x3b), QColor(0xd0, 0xd3, 0xd8), QColor(0x84, 0x89, 0x92), QColor(0x5a, 0x5e, 0x66),
+        QColor(0xe0, 0x6c, 0x75), {QColor(0xff, 0xd2, 0x4a), QColor(0x4a, 0xd2, 0xff)}, QColor(0x1b, 0x1d, 0x21),
+        QColor(0xff, 0xff, 0xff), QColor(255, 255, 255, 70), QColor(0x4a, 0xa3, 0xf0, 60), QColor(0xd8, 0x8c, 0xff),
+        QColor(0x1b, 0x1d, 0x21), kDarkPalette,
+    };
+    static const Colors light = {
+        QColor(0xfc, 0xfc, 0xfd), QColor(0xee, 0xf0, 0xf3), QColor(0xe1, 0xe5, 0xeb), QColor(0xcc, 0xdb, 0xf3),
+        QColor(0xdc, 0xdf, 0xe4), QColor(0x1e, 0x22, 0x28), QColor(0x68, 0x6e, 0x78), QColor(0xa4, 0xa9, 0xb1),
+        QColor(0xc4, 0x34, 0x3e), {QColor(0xc2, 0x86, 0x00), QColor(0x00, 0x80, 0xc0)}, QColor(0xff, 0xff, 0xff),
+        QColor(0x1e, 0x22, 0x28), QColor(0, 0, 0, 70), QColor(0x1f, 0x6f, 0xc4, 45), QColor(0x93, 0x3d, 0xbf),
+        QColor(0xff, 0xff, 0xff), kLightPalette,
+    };
+
+    return m_dark ? dark : light;
+}
 
 QColor stateValueColor(const qint64 value)
 {
+    return stateValueColor(value, true);
+}
+
+QColor stateValueColor(const qint64 value, const bool dark)
+{
     if (value == 0) {
-        return kStateZero;
+        return dark ? kDarkStateZero : kLightStateZero;
     }
 
     /* Остаток знаковый и по модулю меньше n: вычитание единицы из самого value переполнилось бы. */
     const qint64 n = kStatePaletteSize;
+    const QColor *palette = dark ? kDarkStatePalette : kLightStatePalette;
 
-    return kStatePalette[(value % n + n - 1) % n];
+    return palette[(value % n + n - 1) % n];
+}
+
+bool valueMatches(const SignalInfo &signal, const ValueQuery &query, const qint64 value)
+{
+    switch (signal.kind) {
+    case ValueKind::Enum:
+        return (query.op == ValueQuery::Op::NotEqual) ? value != query.code : value == query.code;
+    case ValueKind::Text: {
+        const QString text = signal.texts ? signal.texts->at(value) : QString();
+
+        return text.contains(query.text, Qt::CaseInsensitive);
+    }
+    case ValueKind::Bool:
+    case ValueKind::Unsigned:
+    case ValueKind::Signed:
+    case ValueKind::Float:
+        break;
+    }
+
+    const double v = Registry::toNumber(signal, value);
+
+    if (std::isnan(v)) {
+        return query.op == ValueQuery::Op::NotEqual;
+    }
+
+    /*
+     * Равенство - с допуском в последних знаках: число с масштабом (0.1 * 3) не
+     * совпадает с набранным "0.3" до бита, а пользователь ищет то, что видит.
+     */
+    const double tolerance = 1e-9 * qMax(std::fabs(v), std::fabs(query.number)) + 1e-12;
+    const bool equal = std::fabs(v - query.number) <= tolerance;
+
+    switch (query.op) {
+    case ValueQuery::Op::Equal:
+    case ValueQuery::Op::Contains:
+        return equal;
+    case ValueQuery::Op::NotEqual:
+        return !equal;
+    case ValueQuery::Op::Less:
+        return !equal && v < query.number;
+    case ValueQuery::Op::Greater:
+        return !equal && v > query.number;
+    }
+
+    return false;
+}
+
+bool findValueStart(const TraceReader &reader, const SignalInfo &signal, const ValueQuery &query, const TimeUs from,
+                    const bool forward, const bool inclusive, TimeUs &found)
+{
+    const int size = reader.size();
+
+    /* Начало отрезка: условие выполнено здесь и не выполнялось на предыдущем отсчёте той же эпохи. */
+    const auto startsAt = [&](const int i) {
+        if (!valueMatches(signal, query, reader.valueAt(i))) {
+            return false;
+        }
+
+        return i == 0 || reader.epochAt(i) != reader.epochAt(i - 1)
+               || !valueMatches(signal, query, reader.valueAt(i - 1));
+    };
+
+    if (forward) {
+        for (int i = reader.lowerBound(inclusive ? from : from + 1); i < size; i++) {
+            if (startsAt(i)) {
+                found = reader.timeAt(i);
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    for (int i = reader.lowerBound(inclusive ? from + 1 : from) - 1; i >= 0; i--) {
+        if (startsAt(i)) {
+            found = reader.timeAt(i);
+            return true;
+        }
+    }
+
+    return false;
 }
 
 QRect stateLabelRect(const QRect &box, const QRect &visible)
@@ -369,10 +577,19 @@ void WaveformView::onAboutToReset()
     /* Номера сигналов после сброса раздаются заново: луч ждёт сигнал и находит его по пути. */
     for (Trace &trace : m_traces) {
         trace.signal = -1;
+        trace.measureValid = false;
     }
 
     m_spanCache.clear();
     m_runs.clear();
+    invalidateRows();
+
+    /* Закладки, как и курсоры, отмечают места прежнего захвата: в новом им места нет. */
+    if (!m_bookmarks.isEmpty()) {
+        m_bookmarks.clear();
+        emit bookmarksChanged();
+    }
+
     clearCursors();
     setFollow(true);
     followTo(m_registry->now());
@@ -430,6 +647,10 @@ void WaveformView::tick()
 
 bool WaveformView::rowVisible(const int row) const
 {
+    if (!rowShown(row)) {
+        return false;
+    }
+
     const int top = rowTop(row);
 
     return top + rowHeight(m_traces[row]) > kRuler && top <= plotRect().bottom();
@@ -469,6 +690,7 @@ void WaveformView::addSignals(const QStringList &paths, int row)
     if (changed) {
         /* Номера строк сдвинулись: взятый за имя луч уже не тот. */
         cancelRowDrag();
+        invalidateRows();
         updateScrollBar();
         update();
         emit tracesChanged();
@@ -483,6 +705,7 @@ void WaveformView::removeTrace(const int row)
 
     cancelRowDrag();
     m_traces.remove(row);
+    invalidateRows();
 
     /* Убрали луч выше выбранного - выбор едет вместе со своим лучом; убрали сам выбранный - выбран следующий. */
     if (row < m_selected) {
@@ -513,6 +736,7 @@ void WaveformView::clearTraces()
 
     cancelRowDrag();
     m_traces.clear();
+    invalidateRows();
     m_selected = -1;
     updateScrollBar();
     update();
@@ -581,6 +805,7 @@ void WaveformView::setTraceConfigs(const QVector<TraceConfig> &configs)
 
     cancelRowDrag();
     m_traces = traces;
+    invalidateRows();
     m_nextColor = nextColor;
     m_selected = -1;
     updateScrollBar();
@@ -598,6 +823,7 @@ void WaveformView::setTraceStyle(const int row, const TraceStyle style)
     }
 
     m_traces[row].style = style;
+    invalidateRows();
     updateScrollBar();
     update();
     emit tracesChanged();
@@ -819,33 +1045,161 @@ int WaveformView::rowHeight(const Trace &trace) const
     return effectiveStyle(trace) == TraceStyle::Analog ? kAnalogRowHeight : kRowHeight;
 }
 
-int WaveformView::rowTop(const int row) const
+QString WaveformView::deviceOf(const QString &path)
 {
-    int y = kRuler - m_scroll->value();
+    const int slash = path.indexOf(QLatin1Char('/'));
 
-    for (int i = 0; i < row; i++) {
-        y += rowHeight(m_traces[i]);
+    return slash < 0 ? path : path.left(slash);
+}
+
+void WaveformView::invalidateRows()
+{
+    m_itemsDirty = true;
+}
+
+const QVector<WaveformView::RowItem> &WaveformView::rowItems() const
+{
+    if (!m_itemsDirty) {
+        return m_items;
     }
 
-    return y;
+    m_itemsDirty = false;
+    m_items.clear();
+    m_groupNames.clear();
+    m_itemOfTrace.fill(-1, m_traces.size());
+
+    /* Устройство одно на всех: в каждом имени оно повторялось бы, не различая лучей. */
+    m_shortNames = m_grouped;
+
+    if (!m_grouped && !m_traces.isEmpty()) {
+        const QString device = deviceOf(m_traces.first().path);
+
+        m_shortNames = std::all_of(m_traces.cbegin(), m_traces.cend(),
+                                   [&device](const Trace &t) { return deviceOf(t.path) == device; });
+    }
+
+    int top = 0;
+
+    const auto addTrace = [&](const int row) {
+        RowItem item;
+
+        item.trace = row;
+        item.top = top;
+        item.height = rowHeight(m_traces[row]);
+        top += item.height;
+        m_itemOfTrace[row] = m_items.size();
+        m_items.append(item);
+    };
+
+    if (!m_grouped) {
+        for (int row = 0; row < m_traces.size(); row++) {
+            addTrace(row);
+        }
+
+        return m_items;
+    }
+
+    /* Группы - в порядке первого луча устройства, лучи внутри - в порядке списка: список остаётся прежним. */
+    QVector<QVector<int>> members;
+
+    for (int row = 0; row < m_traces.size(); row++) {
+        const QString device = deviceOf(m_traces[row].path);
+        int group = m_groupNames.indexOf(device);
+
+        if (group < 0) {
+            group = m_groupNames.size();
+            m_groupNames.append(device);
+            members.append(QVector<int>());
+        }
+
+        members[group].append(row);
+    }
+
+    for (int group = 0; group < m_groupNames.size(); group++) {
+        RowItem header;
+
+        header.group = group;
+        header.top = top;
+        header.height = kHeaderHeight;
+        top += header.height;
+        m_items.append(header);
+
+        if (!m_collapsed.contains(m_groupNames[group])) {
+            for (const int row : members[group]) {
+                addTrace(row);
+            }
+        }
+    }
+
+    return m_items;
+}
+
+bool WaveformView::shortNames() const
+{
+    rowItems();
+
+    return m_shortNames;
+}
+
+QString WaveformView::displayName(const Trace &trace) const
+{
+    const int slash = trace.path.indexOf(QLatin1Char('/'));
+
+    return (slash < 0 || !shortNames()) ? trace.path : trace.path.mid(slash + 1);
+}
+
+QString WaveformView::traceDisplayName(const int row) const
+{
+    return (row < 0 || row >= m_traces.size()) ? QString() : displayName(m_traces[row]);
+}
+
+bool WaveformView::rowShown(const int row) const
+{
+    rowItems();
+
+    return row >= 0 && row < m_itemOfTrace.size() && m_itemOfTrace[row] >= 0;
+}
+
+int WaveformView::rowTop(const int row) const
+{
+    const QVector<RowItem> &items = rowItems();
+    const int item = (row >= 0 && row < m_itemOfTrace.size()) ? m_itemOfTrace[row] : -1;
+
+    /* Луч свёрнутой группы на экране не стоит: считаем его ниже всего списка, где он не виден. */
+    const int top = (item >= 0) ? items[item].top : contentHeight() + height();
+
+    return kRuler - m_scroll->value() + top;
 }
 
 int WaveformView::rowAt(const int y) const
 {
-    int top = kRuler - m_scroll->value();
-
     if (y < kRuler) {
         return -1;
     }
 
-    for (int i = 0; i < m_traces.size(); i++) {
-        const int h = rowHeight(m_traces[i]);
+    const int content = y - kRuler + m_scroll->value();
 
-        if (y >= top && y < top + h) {
-            return i;
+    for (const RowItem &item : rowItems()) {
+        if (content >= item.top && content < item.top + item.height) {
+            return item.trace;
         }
+    }
 
-        top += h;
+    return -1;
+}
+
+int WaveformView::headerAt(const int y) const
+{
+    if (y < kRuler) {
+        return -1;
+    }
+
+    const int content = y - kRuler + m_scroll->value();
+
+    for (const RowItem &item : rowItems()) {
+        if (content >= item.top && content < item.top + item.height) {
+            return item.group;
+        }
     }
 
     return -1;
@@ -853,13 +1207,71 @@ int WaveformView::rowAt(const int y) const
 
 int WaveformView::contentHeight() const
 {
-    int h = 0;
+    const QVector<RowItem> &items = rowItems();
 
-    for (const Trace &t : m_traces) {
-        h += rowHeight(t);
+    return items.isEmpty() ? 0 : items.last().top + items.last().height;
+}
+
+QRect WaveformView::traceRect(const int row) const
+{
+    if (!rowShown(row)) {
+        return QRect();
     }
 
-    return h;
+    return QRect(0, rowTop(row), width(), rowHeight(m_traces[row]));
+}
+
+QRect WaveformView::groupHeaderRect(const QString &device) const
+{
+    if (!m_grouped) {
+        return QRect();
+    }
+
+    for (const RowItem &item : rowItems()) {
+        if (item.group >= 0 && m_groupNames[item.group] == device) {
+            return QRect(0, kRuler - m_scroll->value() + item.top, width(), item.height);
+        }
+    }
+
+    return QRect();
+}
+
+void WaveformView::setGrouped(const bool on)
+{
+    if (m_grouped == on) {
+        return;
+    }
+
+    /* Строки встают по-другому: взятый за имя луч отпускаем, имена укорачиваем заново. */
+    cancelRowDrag();
+    m_grouped = on;
+    invalidateRows();
+    updateScrollBar();
+    update();
+}
+
+void WaveformView::setGroupCollapsed(const QString &device, const bool collapsed)
+{
+    if (m_collapsed.contains(device) == collapsed) {
+        return;
+    }
+
+    cancelRowDrag();
+
+    if (collapsed) {
+        m_collapsed.insert(device);
+
+        /* Выбранный луч скрылся: Delete не должен убирать то, чего не видно. */
+        if (m_selected >= 0 && m_grouped && deviceOf(m_traces[m_selected].path) == device) {
+            m_selected = -1;
+        }
+    } else {
+        m_collapsed.remove(device);
+    }
+
+    invalidateRows();
+    updateScrollBar();
+    update();
 }
 
 void WaveformView::updateScrollBar()
@@ -1055,6 +1467,12 @@ void WaveformView::resolve(const int signalId)
     for (Trace &trace : m_traces) {
         if (trace.signal < 0 && trace.path == path) {
             trace.signal = signalId;
+            trace.measureValid = false;
+
+            /* Вид сигнала стал известен: высота строки могла смениться. */
+            invalidateRows();
+            updateScrollBar();
+            updateStatus();
             update();
         }
     }
@@ -1232,6 +1650,17 @@ void WaveformView::updateStatus()
         }
 
         parts.append(text);
+
+        /* Измерение выбранного луча целиком: в колонке имён оно может не поместиться. */
+        if (m_selected >= 0 && m_selected < m_traces.size() && measure(m_traces[m_selected])) {
+            const Trace &trace = m_traces[m_selected];
+
+            parts.append(QStringLiteral("%1: %2, %3").arg(displayName(trace), measureLine1(trace), measureLine2(trace)));
+        }
+    }
+
+    if (!m_hint.isEmpty()) {
+        parts.append(m_hint);
     }
 
     const QString status = parts.join(QStringLiteral("   ·   "));
@@ -1253,15 +1682,20 @@ void WaveformView::paintEvent(QPaintEvent *)
 
     m_spanCache.clear();
 
+    /* Вид сигнала (а с ним высота строки) может смениться с новой схемой: строки считаем раз за кадр заново. */
+    invalidateRows();
+
     const QRect plot = plotRect();
+    const Colors &c = colors();
+    const QVector<Flag> flags = bookmarkFlags();
 
-    p.fillRect(rect(), kBackground);
-    p.fillRect(0, kRuler, kNameWidth, height() - kRuler, kPanel);
+    p.fillRect(rect(), c.background);
+    p.fillRect(0, kRuler, kNameWidth, height() - kRuler, c.panel);
 
-    drawRuler(p, plot);
+    drawRuler(p, plot, flags);
 
     if (m_traces.isEmpty()) {
-        p.setPen(kDim);
+        p.setPen(c.dim);
         p.drawText(plot, Qt::AlignCenter | Qt::TextWordWrap,
                    QStringLiteral("Перетащите сюда сигналы из дерева\nили дважды щёлкните по сигналу"));
     }
@@ -1269,15 +1703,25 @@ void WaveformView::paintEvent(QPaintEvent *)
     p.save();
     p.setClipRect(0, kRuler, width(), plot.height());
 
-    for (int row = 0; row < m_traces.size(); row++) {
-        drawRow(p, row, plot, now);
+    for (const RowItem &item : rowItems()) {
+        const int top = kRuler - m_scroll->value() + item.top;
+
+        if (top + item.height < kRuler || top > height()) {
+            continue;
+        }
+
+        if (item.trace >= 0) {
+            drawRow(p, item.trace, plot, now);
+        } else {
+            drawHeader(p, item, plot);
+        }
     }
 
     p.restore();
 
-    drawCursors(p, plot);
+    drawCursors(p, plot, flags);
 
-    p.setPen(kGrid);
+    p.setPen(c.grid);
     p.drawLine(kNameWidth - 1, 0, kNameWidth - 1, height());
     p.drawLine(0, kRuler - 1, width(), kRuler - 1);
 
@@ -1285,27 +1729,42 @@ void WaveformView::paintEvent(QPaintEvent *)
     if (m_rowDragActive && m_rowDropIndex >= 0) {
         const int y = qBound(kRuler, insertionY(m_rowDropIndex), plot.bottom());
 
-        p.fillRect(0, y - 1, plot.right() + 1, 3, kDropLine);
+        p.fillRect(0, y - 1, plot.right() + 1, 3, c.dropLine);
+    }
+
+    /* Выделяемый участок: полупрозрачная полоса во всю высоту графика. */
+    if (m_selecting) {
+        const int x0 = qBound(plot.left(), qMin(m_selectFromX, m_selectToX), plot.right());
+        const int x1 = qBound(plot.left(), qMax(m_selectFromX, m_selectToX), plot.right());
+        QColor border = c.selection;
+
+        border.setAlpha(200);
+        p.fillRect(QRect(x0, kRuler, x1 - x0 + 1, plot.height()), c.selection);
+        p.setPen(border);
+        p.drawLine(x0, kRuler, x0, plot.bottom());
+        p.drawLine(x1, kRuler, x1, plot.bottom());
     }
 
     /* Начало захвата по часам ПК может появиться само: цена деления реального времени тогда другая. */
     updateScale();
 }
 
-void WaveformView::drawRuler(QPainter &p, const QRect &plot)
+void WaveformView::drawRuler(QPainter &p, const QRect &plot, const QVector<Flag> &flags)
 {
-    p.fillRect(0, 0, width(), kRuler, kPanel);
+    const Colors &c = colors();
+
+    p.fillRect(0, 0, width(), kRuler, c.panel);
 
     const QString unit = wallActive() ? QStringLiteral("чч:мм:сс") : QStringLiteral("с");
     const QString title = QStringLiteral("%1, %2").arg(
         m_mode == TimeMode::Device ? QStringLiteral("время устройств") : QStringLiteral("время ПК"), unit);
 
-    p.setPen(kDim);
+    p.setPen(c.dim);
 
     if (m_wallClock && !wallActive()) {
         /* Реальное время выбрано, но начала захвата по часам ПК нет: шкала от начала, и это сказано прямо. */
         p.drawText(QRect(8, 1, kNameWidth - 16, 13), Qt::AlignVCenter | Qt::AlignLeft, title);
-        p.setPen(kRestart);
+        p.setPen(c.restart);
         p.drawText(QRect(8, 14, kNameWidth - 16, 13), Qt::AlignVCenter | Qt::AlignLeft,
                    QStringLiteral("реальное время неизвестно"));
     } else {
@@ -1319,6 +1778,7 @@ void WaveformView::drawRuler(QPainter &p, const QRect &plot)
     }
 
     const TimeUs end = m_viewStart + m_viewSpan;
+    const QFontMetrics fm(p.font());
 
     p.save();
     p.setClipRect(plot.left(), 0, plot.width(), height());
@@ -1330,14 +1790,24 @@ void WaveformView::drawRuler(QPainter &p, const QRect &plot)
         const bool major = (floorTo(u, scale.ticks.majorStep) == u);
 
         if (major) {
-            p.setPen(kGrid);
+            const QString label = tickLabel(u, scale.ticks.majorStep);
+
+            p.setPen(c.grid);
             p.drawLine(x, kRuler, x, plot.bottom());
-            p.setPen(kDim);
+            p.setPen(c.dim);
             p.drawLine(x, kRuler - 10, x, kRuler - 1);
-            p.setPen(kText);
-            p.drawText(x + 4, kRuler - 10, tickLabel(u, scale.ticks.majorStep));
+
+            /* Подпись, на которую лёг флажок закладки, не пишем: две надписи друг на друге не читаются. */
+            const QRect labelRect(x + 4, kRuler - 10 - fm.ascent(), fm.horizontalAdvance(label), fm.height());
+            const bool covered = std::any_of(flags.cbegin(), flags.cend(),
+                                             [&labelRect](const Flag &f) { return f.plate.intersects(labelRect); });
+
+            if (!covered) {
+                p.setPen(c.text);
+                p.drawText(x + 4, kRuler - 10, label);
+            }
         } else {
-            p.setPen(kDim);
+            p.setPen(c.dim);
             p.drawLine(x, kRuler - 4, x, kRuler - 1);
         }
     }
@@ -1392,12 +1862,13 @@ void WaveformView::drawRow(QPainter &p, const int row, const QRect &plot, const 
     }
 
     const QRect r(plot.left(), top, plot.width(), h);
-    const QColor color = kPalette[trace.color % static_cast<int>(sizeof(kPalette) / sizeof(kPalette[0]))];
+    const Colors &c = colors();
+    const QColor color = lineColor(trace);
     QString valueText;
     QString scaleText;
 
     if (row == m_selected) {
-        p.fillRect(0, top, kNameWidth, h, kSelected);
+        p.fillRect(0, top, kNameWidth, h, c.selected);
     }
 
     if (trace.signal >= 0) {
@@ -1416,11 +1887,11 @@ void WaveformView::drawRow(QPainter &p, const int row, const QRect &plot, const 
 
             /* Перерыв приёма: что было с сигналом в это время, неизвестно. */
             if (x1 - x0 >= 1.0) {
-                p.fillRect(QRectF(x0, top + 1, x1 - x0, h - 1), QBrush(kGap, Qt::BDiagPattern));
+                p.fillRect(QRectF(x0, top + 1, x1 - x0, h - 1), QBrush(c.gap, Qt::BDiagPattern));
             }
 
             if (spans[k].epoch != spans[k - 1].epoch) {
-                p.setPen(QPen(kRestart, 1, Qt::DashLine));
+                p.setPen(QPen(c.restart, 1, Qt::DashLine));
                 p.drawLine(QPointF(x1, top), QPointF(x1, top + h));
             }
         }
@@ -1447,37 +1918,136 @@ void WaveformView::drawRow(QPainter &p, const int row, const QRect &plot, const 
     }
 
     const QFontMetrics fm(p.font());
-    const int valueAdvance = fm.horizontalAdvance(valueText);
-    const int valueWidth = qMin(valueAdvance, kNameWidth / 2);
-    const QRect nameRect(8, top, kNameWidth - 24 - valueWidth, kRowHeight);
-    const QRect valueRect(kNameWidth - 8 - valueWidth, top, valueWidth, kRowHeight);
 
-    /* Имя меняется редко, а укорачивание - та же раскладка текста: пересчитываем, только если сменилась ширина. */
-    if (trace.elidedWidth != nameRect.width()) {
-        trace.elidedWidth = nameRect.width();
-        trace.elidedName = fm.elidedText(trace.path, Qt::ElideLeft, nameRect.width());
+    /*
+     * Стоят оба курсора - вместо значения измерение, двумя строками мельче: значения
+     * в X1 и X2, ниже разность и число смен. В строку луча обычной высоты две строки
+     * обычного шрифта не помещаются, а одна выходила шире половины колонки имён.
+     */
+    QString line1;
+    QString line2;
+    int valueWidth = 0;
+    const bool measuring = measure(trace);
+
+    /* Шрифт измерения нужен только при двух курсорах: без них кадр за него не платит. */
+    const QFont small = measuring ? smallerFont(p.font()) : QFont();
+    const QFontMetrics sfm = measuring ? QFontMetrics(small) : fm;
+
+    if (measuring) {
+        line1 = measureLine1(trace);
+        line2 = measureLine2(trace);
+        valueWidth = qMin(qMax(sfm.horizontalAdvance(line1), sfm.horizontalAdvance(line2)), kNameWidth * 3 / 5);
+    } else {
+        valueWidth = qMin(fm.horizontalAdvance(valueText), kNameWidth / 2);
     }
 
-    p.setPen(trace.signal >= 0 ? color : kDim);
+    const QRect nameRect(8, top, kNameWidth - 24 - valueWidth, kRowHeight);
+    const QRect valueRect(kNameWidth - 8 - valueWidth, top, valueWidth, kRowHeight);
+    const bool shortName = shortNames();
+
+    /* Имя меняется редко, а укорачивание - та же раскладка текста: пересчитываем, только если сменилась ширина или вид. */
+    if (trace.elidedWidth != nameRect.width() || trace.elidedShort != shortName) {
+        trace.elidedWidth = nameRect.width();
+        trace.elidedShort = shortName;
+        trace.elidedName = fm.elidedText(displayName(trace), Qt::ElideLeft, nameRect.width());
+    }
+
+    p.setPen(trace.signal >= 0 ? color : c.dim);
     drawTextLine(p, fm, nameRect, trace.elidedName);
 
-    p.setPen(trace.signal >= 0 ? kText : kDim);
+    p.setPen(trace.signal >= 0 ? c.text : c.dim);
 
-    if (valueAdvance <= valueWidth) {
-        drawTextLine(p, fm, valueRect, valueText, valueAdvance);
+    /* Текст справа по краю; не поместился - обрезан с конца. */
+    const auto drawRight = [&p](const QFontMetrics &metrics, const QRect &box, const QString &text) {
+        const int advance = metrics.horizontalAdvance(text);
+
+        if (advance <= box.width()) {
+            drawTextLine(p, metrics, box, text, advance);
+        } else {
+            const QString elided = metrics.elidedText(text, Qt::ElideRight, box.width());
+
+            drawTextLine(p, metrics, box, elided, metrics.horizontalAdvance(elided));
+        }
+    };
+
+    if (measuring) {
+        const int half = kRowHeight / 2;
+
+        p.save();
+        p.setFont(small);
+        drawRight(sfm, QRect(valueRect.left(), top + 1, valueWidth, half - 1), line1);
+        p.setPen(c.dim);
+        drawRight(sfm, QRect(valueRect.left(), top + half - 1, valueWidth, half), line2);
+        p.restore();
     } else {
-        const QString elided = fm.elidedText(valueText, Qt::ElideRight, valueWidth);
-
-        drawTextLine(p, fm, valueRect, elided, fm.horizontalAdvance(elided));
+        drawRight(fm, valueRect, valueText);
     }
 
     if (!scaleText.isEmpty()) {
-        p.setPen(kDim);
+        p.setPen(c.dim);
         p.drawText(8, top + kRowHeight - 4 + fm.ascent(), fm.elidedText(scaleText, Qt::ElideRight, kNameWidth - 16));
     }
 
-    p.setPen(kGrid);
+    p.setPen(c.grid);
     p.drawLine(0, top + h - 1, width(), top + h - 1);
+}
+
+void WaveformView::drawHeader(QPainter &p, const RowItem &item, const QRect &plot)
+{
+    const Colors &c = colors();
+    const int top = kRuler - m_scroll->value() + item.top;
+    const QString &device = m_groupNames[item.group];
+    const bool collapsed = m_collapsed.contains(device);
+    const QFontMetrics fm(p.font());
+    int count = 0;
+
+    for (const Trace &trace : m_traces) {
+        if (deviceOf(trace.path) == device) {
+            count++;
+        }
+    }
+
+    /* Заголовок во всю ширину: группа видна и там, где имена уже прокручены. */
+    p.fillRect(0, top, plot.right() + 1, item.height, c.header);
+
+    /* Треугольник: вниз - группа раскрыта, вправо - свёрнута. */
+    QPolygonF arrow;
+    const double cx = 13.5;
+    const double cy = top + item.height / 2.0;
+
+    if (collapsed) {
+        arrow << QPointF(cx - 2.5, cy - 4.5) << QPointF(cx + 2.5, cy) << QPointF(cx - 2.5, cy + 4.5);
+    } else {
+        arrow << QPointF(cx - 4.5, cy - 2.5) << QPointF(cx + 4.5, cy - 2.5) << QPointF(cx, cy + 2.5);
+    }
+
+    p.save();
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setPen(Qt::NoPen);
+    p.setBrush(c.dim);
+    p.drawPolygon(arrow);
+    p.restore();
+
+    QFont bold = p.font();
+
+    bold.setBold(true);
+    p.save();
+    p.setFont(bold);
+    p.setPen(c.text);
+
+    const QFontMetrics bfm(bold);
+    const QRect nameRect(24, top, kNameWidth - 32, item.height);
+    const QString name = bfm.elidedText(device, Qt::ElideRight, nameRect.width() - fm.horizontalAdvance(QStringLiteral(" (999)")));
+
+    drawTextLine(p, bfm, nameRect, name);
+    p.restore();
+
+    p.setPen(c.dim);
+    drawTextLine(p, fm, QRect(24 + bfm.horizontalAdvance(name) + 6, top, 60, item.height),
+                 QStringLiteral("(%1)").arg(count));
+
+    p.setPen(c.grid);
+    p.drawLine(0, top + item.height - 1, width(), top + item.height - 1);
 }
 
 void WaveformView::drawBit(QPainter &p, const QRect &r, const QColor &color)
@@ -1550,6 +2120,7 @@ void WaveformView::drawState(QPainter &p, const QRect &r, const QColor &color, c
     const bool byValue = signal.kind == ValueKind::Enum || signal.kind == ValueKind::Text;
     const XMap xOf(plotRect(), m_viewStart, m_viewSpan);
     const QBrush denseBrush(color, Qt::Dense4Pattern);
+    const QColor textColor = colors().text;
 
     /* Плотные отрезки идут подряд: копятся в одну штриховку и рисуются перед следующей полосой, порядок не меняется. */
     QVector<QRect> &dense = m_plates;
@@ -1569,7 +2140,7 @@ void WaveformView::drawState(QPainter &p, const QRect &r, const QColor &color, c
         fillRects(p, dense, denseBrush);
         dense.clear();
 
-        const QColor boxColor = byValue ? stateValueColor(stateColorKey(signal, run.first)) : color;
+        const QColor boxColor = byValue ? stateValueColor(stateColorKey(signal, run.first), m_dark) : color;
 
         /* Полоса в пиксель шириной - это одна рамка без нутра: закрашиваем её сразу, без рамки поверх заливки. */
         if (box.width() <= 1) {
@@ -1590,7 +2161,7 @@ void WaveformView::drawState(QPainter &p, const QRect &r, const QColor &color, c
             const QString text = shortValue(signal, run.first);
             const int advance = fm.horizontalAdvance(text);
 
-            p.setPen(kText);
+            p.setPen(textColor);
 
             if (advance <= label.width()) {
                 drawTextLine(p, fm, label, text);
@@ -1729,8 +2300,10 @@ void WaveformView::drawAnalog(QPainter &p, const QRect &r, const QColor &color, 
     p.drawLines(lines);
 }
 
-void WaveformView::drawCursors(QPainter &p, const QRect &plot)
+void WaveformView::drawCursors(QPainter &p, const QRect &plot, const QVector<Flag> &flags)
 {
+    const Colors &c = colors();
+
     /* Метки за краями окна не рисуются вовсе: иначе их подписи торчали бы у края шкалы. */
     const TimeUs viewEnd = m_viewStart + m_viewSpan;
     const auto inView = [this, viewEnd](const TimeUs t) { return t >= m_viewStart && t <= viewEnd; };
@@ -1749,16 +2322,35 @@ void WaveformView::drawCursors(QPainter &p, const QRect &plot)
 
             const int x = static_cast<int>(std::lround(timeToX(spans[k].start)));
 
-            p.setPen(kRestart);
+            p.setPen(c.restart);
             p.drawLine(x, 2, x, kRuler - 1);
             p.drawText(x + 4, 12, QStringLiteral("⟳ %1").arg(m_registry->device(it.key()).name));
+        }
+    }
+
+    /* Закладки: тонкая линия через весь график и флажок с подписью в верхней половине шкалы. */
+    if (!flags.isEmpty()) {
+        const QFontMetrics fm(p.font());
+        QColor line = c.bookmark;
+
+        line.setAlpha(150);
+
+        for (const Flag &flag : flags) {
+            p.setPen(QPen(line, 1, Qt::DashLine));
+            p.drawLine(flag.x, flag.plate.bottom() + 1, flag.x, plot.bottom());
+            p.fillRect(flag.plate, c.bookmark);
+
+            if (!flag.text.isEmpty()) {
+                p.setPen(c.bookmarkText);
+                drawTextLine(p, fm, flag.plate.adjusted(3, 0, 0, 0), flag.text);
+            }
         }
     }
 
     if (m_hover && inView(m_hoverTime)) {
         const int x = static_cast<int>(std::lround(timeToX(m_hoverTime)));
 
-        p.setPen(QColor(255, 255, 255, 70));
+        p.setPen(c.hoverLine);
         p.drawLine(x, kRuler, x, plot.bottom());
     }
 
@@ -1770,14 +2362,78 @@ void WaveformView::drawCursors(QPainter &p, const QRect &plot)
         const int x = static_cast<int>(std::lround(timeToX(m_cursor[i])));
         const QRect label(x + 1, kRuler - 14, 20, 13);
 
-        p.setPen(kCursor[i]);
+        p.setPen(c.cursor[i]);
         p.drawLine(x, kRuler - 14, x, plot.bottom());
-        p.fillRect(label, kCursor[i]);
-        p.setPen(kBackground);
+        p.fillRect(label, c.cursor[i]);
+        p.setPen(c.cursorText);
         p.drawText(label, Qt::AlignCenter, QStringLiteral("X%1").arg(i + 1));
     }
 
     p.restore();
+}
+
+QVector<WaveformView::Flag> WaveformView::bookmarkFlags() const
+{
+    QVector<Flag> flags;
+
+    if (m_bookmarks.isEmpty()) {
+        return flags;
+    }
+
+    const QRect plot = plotRect();
+    const TimeUs viewEnd = m_viewStart + m_viewSpan;
+    const QFontMetrics fm(font());
+
+    for (int i = 0; i < m_bookmarks.size(); i++) {
+        const TimeUs t = m_bookmarks[i].time;
+
+        if (t < m_viewStart || t > viewEnd) {
+            continue;
+        }
+
+        Flag flag;
+
+        flag.index = i;
+        flag.x = static_cast<int>(std::lround(timeToX(t)));
+        flag.text = m_bookmarks[i].label;
+        flags.append(flag);
+    }
+
+    /*
+     * Флажок не шире промежутка до следующего: подписи соседних закладок не
+     * ложатся друг на друга, длинная укорачивается. Без подписи - узкий флажок.
+     */
+    for (int k = 0; k < flags.size(); k++) {
+        Flag &flag = flags[k];
+        const int room = ((k + 1 < flags.size()) ? flags[k + 1].x : plot.right() + 1) - flag.x - 2;
+        int width = 8;
+
+        if (!flag.text.isEmpty()) {
+            const int available = qMin(kFlagMaxWidth, room) - 6;
+
+            flag.text = (available >= fm.horizontalAdvance(QStringLiteral("…")) * 2)
+                            ? fm.elidedText(flag.text, Qt::ElideRight, available)
+                            : QString();
+            width = flag.text.isEmpty() ? 8 : fm.horizontalAdvance(flag.text) + 6;
+        }
+
+        flag.plate = QRect(flag.x, 1, qMax(3, qMin(width, room)), kFlagHeight);
+    }
+
+    return flags;
+}
+
+int WaveformView::flagAt(const QPoint &pos) const
+{
+    for (const Flag &flag : bookmarkFlags()) {
+        /* Флажок и древко на шкале: в узкий флажок без подписи попасть иначе трудно. */
+        if (flag.plate.adjusted(-3, 0, 0, 0).contains(pos)
+            || (qAbs(pos.x() - flag.x) <= 3 && pos.y() >= 0 && pos.y() < kRuler)) {
+            return flag.index;
+        }
+    }
+
+    return -1;
 }
 
 void WaveformView::changeEvent(QEvent *event)
@@ -1885,8 +2541,27 @@ void WaveformView::mousePressEvent(QMouseEvent *event)
 
     setFocus();
 
+    /* Подсказка относилась к прошлому действию. */
+    if (!m_hint.isEmpty()) {
+        setHint(QString());
+    }
+
     if (pos.x() < kNameWidth) {
+        const int header = (row < 0) ? headerAt(pos.y()) : -1;
+
+        /* Щелчок по заголовку группы сворачивает или разворачивает её. */
+        if (header >= 0) {
+            if (event->button() == Qt::LeftButton) {
+                const QString device = m_groupNames[header];
+
+                setGroupCollapsed(device, !m_collapsed.contains(device));
+            }
+
+            return;
+        }
+
         m_selected = row;
+        updateStatus();
         update();
 
         /* Нажатие только выбирает луч; взят он будет, когда указатель уйдёт по вертикали. */
@@ -1913,9 +2588,28 @@ void WaveformView::mousePressEvent(QMouseEvent *event)
 
     /* Шкала времени: левая кнопка ставит X1, правая X2, и курсор можно вести, не отпуская. */
     if (pos.y() < kRuler) {
+        /* Правая кнопка по флажку закладки - меню закладки, а не курсор. */
+        const int flag = (event->button() == Qt::RightButton) ? flagAt(pos) : -1;
+
+        if (flag >= 0) {
+            cancelDrags();
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+            showBookmarkMenu(flag, event->globalPosition().toPoint());
+#else
+            showBookmarkMenu(flag, event->globalPos());
+#endif
+            return;
+        }
+
         /* Правее графика шкала над вертикальной полосой: курсор там не было бы видно. */
         if ((event->button() == Qt::LeftButton || event->button() == Qt::RightButton) && pos.x() <= plotRect().right()) {
             const int index = (event->button() == Qt::LeftButton) ? 0 : 1;
+
+            /* Второе нажатие двойного щелчка ставит закладку и возвращает X1 туда, где он был до первого. */
+            if (index == 0) {
+                m_rulerPressSet = m_cursorSet[0];
+                m_rulerPressCursor = m_cursor[0];
+            }
 
             placeCursor(index, pos.x(), snap);
             m_dragCursor = index;
@@ -1925,6 +2619,15 @@ void WaveformView::mousePressEvent(QMouseEvent *event)
             setResizeCursor(true);
         }
 
+        return;
+    }
+
+    /* Shift + левая кнопка: выделение участка по времени, отпускание покажет его во всё окно. */
+    if (event->button() == Qt::LeftButton && (event->modifiers() & Qt::ShiftModifier) && pos.x() <= plotRect().right()) {
+        m_selecting = true;
+        m_selectFromX = pos.x();
+        m_selectToX = pos.x();
+        update();
         return;
     }
 
@@ -1956,8 +2659,13 @@ void WaveformView::mouseMoveEvent(QMouseEvent *event)
     /* Отпускание кнопки досталось не нам (меню, Alt+Tab): без нажатой кнопки перетаскивание кончилось. */
     if ((m_dragging && !(event->buttons() & Qt::LeftButton))
         || (m_dragCursor >= 0 && !(event->buttons() & m_dragCursorButton))
-        || (m_rowDrag >= 0 && !(event->buttons() & Qt::LeftButton))) {
+        || (m_rowDrag >= 0 && !(event->buttons() & Qt::LeftButton))
+        || (m_selecting && !(event->buttons() & Qt::LeftButton))) {
         cancelDrags();
+    }
+
+    if (m_selecting) {
+        m_selectToX = pos.x();
     }
 
     /* Луч держат за имя: окно, курсоры и время под указателем не трогаем. */
@@ -2016,13 +2724,18 @@ void WaveformView::mouseMoveEvent(QMouseEvent *event)
         m_hoverTime = (m_dragging || m_dragCursor >= 0 || !snap) ? t : snapToEdge(t);
     }
 
-    setResizeCursor(m_dragCursor >= 0 || (!m_dragging && cursorAt(pos) >= 0));
+    setResizeCursor(m_dragCursor >= 0 || (!m_dragging && !m_selecting && cursorAt(pos) >= 0));
     updateStatus();
     update();
 }
 
 void WaveformView::mouseReleaseEvent(QMouseEvent *event)
 {
+    if (m_selecting && event->button() == Qt::LeftButton) {
+        finishSelection(eventPos(event).x());
+        return;
+    }
+
     if (m_rowDrag >= 0 && event->button() == Qt::LeftButton) {
         /* Отпускание без движения - обычный щелчок: луч уже выбран нажатием. */
         if (m_rowDragActive) {
@@ -2056,6 +2769,11 @@ void WaveformView::mouseReleaseEvent(QMouseEvent *event)
 
 void WaveformView::cancelDrags()
 {
+    if (m_selecting) {
+        m_selecting = false;
+        update();
+    }
+
     m_dragging = false;
     m_dragMoved = false;
     m_dragCursor = -1;
@@ -2063,32 +2781,48 @@ void WaveformView::cancelDrags()
     cancelRowDrag();
 }
 
+QVector<int> WaveformView::dragCandidates() const
+{
+    QVector<int> rows;
+
+    /* Лучи сверху вниз, как на экране; при группировке - только из группы взятого луча, свёрнутых там нет. */
+    const QString device = (m_grouped && m_rowDrag >= 0 && m_rowDrag < m_traces.size())
+                               ? deviceOf(m_traces[m_rowDrag].path)
+                               : QString();
+
+    for (const RowItem &item : rowItems()) {
+        if (item.trace >= 0 && (!m_grouped || deviceOf(m_traces[item.trace].path) == device)) {
+            rows.append(item.trace);
+        }
+    }
+
+    return rows;
+}
+
 int WaveformView::insertionAt(const int y) const
 {
     /* Ближайший к указателю промежуток между лучами: верхняя половина луча - перед ним, нижняя - после. */
-    int top = rowTop(0);
+    const QVector<int> rows = dragCandidates();
 
-    for (int i = 0; i < m_traces.size(); i++) {
-        const int h = rowHeight(m_traces[i]);
-
-        if (y < top + h / 2) {
+    for (int i = 0; i < rows.size(); i++) {
+        if (y < rowTop(rows[i]) + rowHeight(m_traces[rows[i]]) / 2) {
             return i;
         }
-
-        top += h;
     }
 
-    return m_traces.size();
+    return rows.size();
 }
 
 int WaveformView::insertionY(const int index) const
 {
     /* Граница между лучами: верх луча index, а для конца списка - низ последнего. */
-    if (index < m_traces.size()) {
-        return rowTop(index);
+    const QVector<int> rows = dragCandidates();
+
+    if (index < rows.size()) {
+        return rowTop(rows[index]);
     }
 
-    return m_traces.isEmpty() ? kRuler : rowTop(m_traces.size() - 1) + rowHeight(m_traces.last());
+    return rows.isEmpty() ? kRuler : rowTop(rows.last()) + rowHeight(m_traces[rows.last()]);
 }
 
 void WaveformView::moveRowDrag(const int y)
@@ -2135,12 +2869,14 @@ void WaveformView::autoScrollRows()
 
 void WaveformView::finishRowDrag()
 {
-    const int from = m_rowDrag;
+    const QVector<int> rows = dragCandidates();
+    const int dragged = m_rowDrag;
+    const int from = rows.indexOf(dragged);
     int to = m_rowDropIndex;
 
     cancelRowDrag();
 
-    if (from < 0 || from >= m_traces.size() || to < 0) {
+    if (dragged < 0 || dragged >= m_traces.size() || from < 0 || to < 0) {
         return;
     }
 
@@ -2153,12 +2889,27 @@ void WaveformView::finishRowDrag()
         return;
     }
 
-    /* Луч переезжает вместе со своим цветом и видом: цвет закреплён за лучом, а не за строкой. */
-    const Trace trace = m_traces[from];
+    /*
+     * Место - среди строк на экране. Лучи переставляются только по местам в списке,
+     * которые заняты кандидатами: при группировке это места лучей той же группы, и
+     * лучи других устройств, а с ними и порядок групп (по первому лучу устройства),
+     * остаются как были. Без группировки места - весь список, это обычный перенос.
+     * Луч переезжает вместе со своим цветом и видом: цвет закреплён за лучом, а не за строкой.
+     */
+    QVector<int> order = rows;
 
-    m_traces.remove(from);
-    m_traces.insert(to, trace);
-    m_selected = to;
+    order.remove(from);
+    order.insert(to, dragged);
+
+    const QVector<Trace> before = m_traces;
+
+    for (int k = 0; k < rows.size(); k++) {
+        m_traces[rows[k]] = before[order[k]];
+    }
+
+    m_selected = rows[to];
+    invalidateRows();
+    updateStatus();
     update();
     emit tracesChanged();
 }
@@ -2200,12 +2951,116 @@ void WaveformView::keyPressEvent(QKeyEvent *event)
         return;
     }
 
+    /* Esc отменяет и выделение участка: окно остаётся прежним. */
+    if (event->key() == Qt::Key_Escape && m_selecting) {
+        m_selecting = false;
+        update();
+        return;
+    }
+
     if (event->key() == Qt::Key_Delete && m_selected >= 0) {
         removeTrace(m_selected);
         return;
     }
 
+    const Qt::KeyboardModifiers modifiers = event->modifiers();
+    const bool ctrl = modifiers & Qt::ControlModifier;
+    const bool shift = modifiers & Qt::ShiftModifier;
+    const bool alt = modifiers & Qt::AltModifier;
+
+    /* Стрелки: со Ctrl - к закладке, без него - X1 (с Shift - X2) на соседнюю смену значения выбранного луча. */
+    if ((event->key() == Qt::Key_Right || event->key() == Qt::Key_Left) && !alt) {
+        const bool forward = event->key() == Qt::Key_Right;
+
+        if (ctrl) {
+            gotoBookmark(forward);
+        } else {
+            stepToChange(forward, shift ? 1 : 0);
+        }
+
+        return;
+    }
+
+    /* B - закладка в X1, без X1 - под указателем, а без указателя над графиком - на середине окна. */
+    if (event->key() == Qt::Key_B && !ctrl && !alt) {
+        const TimeUs at = m_cursorSet[0] ? m_cursor[0] : (m_hover ? m_hoverTime : m_viewStart + m_viewSpan / 2);
+
+        promptBookmark(at);
+        return;
+    }
+
     QWidget::keyPressEvent(event);
+}
+
+void WaveformView::mouseDoubleClickEvent(QMouseEvent *event)
+{
+    const QPoint pos = eventPos(event);
+
+    /* Двойной щелчок по шкале - закладка. Первое нажатие поставило туда X1: возвращаем его. */
+    if (event->button() == Qt::LeftButton && pos.y() < kRuler && pos.x() >= kNameWidth && pos.x() <= plotRect().right()) {
+        const TimeUs t = xToTime(pos.x());
+        const TimeUs at = (event->modifiers() & Qt::AltModifier) ? t : snapToEdge(t);
+
+        m_dragCursor = -1;
+        m_dragCursorButton = Qt::NoButton;
+        m_cursorSet[0] = m_rulerPressSet;
+        m_cursor[0] = m_rulerPressCursor;
+        setResizeCursor(false);
+        updateStatus();
+        update();
+        promptBookmark(at);
+        return;
+    }
+
+    /* Иначе двойной щелчок - обычное нажатие, как было. */
+    QWidget::mouseDoubleClickEvent(event);
+}
+
+bool WaveformView::event(QEvent *event)
+{
+    if (event->type() != QEvent::ToolTip) {
+        return QWidget::event(event);
+    }
+
+    const auto *help = static_cast<QHelpEvent *>(event);
+    const QPoint pos = help->pos();
+    QString text;
+
+    if (pos.x() < kNameWidth && pos.y() >= kRuler) {
+        const int row = rowAt(pos.y());
+        const int header = (row < 0) ? headerAt(pos.y()) : -1;
+
+        if (row >= 0) {
+            /* Полный путь: в колонке имя может быть без устройства или укорочено. */
+            text = m_traces[row].path;
+
+            if (measure(m_traces[row])) {
+                text += QLatin1Char('\n') + measureLine1(m_traces[row]) + QStringLiteral(" (X1 → X2)\n")
+                        + measureLine2(m_traces[row]) + QStringLiteral(" между курсорами");
+            }
+        } else if (header >= 0) {
+            text = QStringLiteral("%1\nЩелчок сворачивает или разворачивает группу").arg(m_groupNames[header]);
+        }
+    } else if (pos.y() < kRuler) {
+        const int flag = flagAt(pos);
+
+        if (flag >= 0) {
+            const Bookmark &b = m_bookmarks[flag];
+            const QString time = statusTime(b.time, usPerPixel() >= 1000 ? 1000 : 1);
+
+            text = b.label.isEmpty() ? QStringLiteral("Закладка: %1").arg(time)
+                                     : QStringLiteral("%1\n%2").arg(b.label, time);
+        }
+    }
+
+    if (text.isEmpty()) {
+        QToolTip::hideText();
+        event->ignore();
+    } else {
+        QToolTip::showText(help->globalPos(), text, this);
+    }
+
+    return true;
 }
 
 void WaveformView::showTraceMenu(const int row, const QPoint &globalPos)
@@ -2225,6 +3080,22 @@ void WaveformView::showTraceMenu(const int row, const QPoint &globalPos)
     addStyle(QStringLiteral("Состояния"), TraceStyle::State);
     addStyle(QStringLiteral("Кривая"), TraceStyle::Analog);
 
+    menu.addAction(QStringLiteral("Найти значение…"), this, [this, row] { showFindDialog(row); })
+        ->setEnabled(m_traces[row].signal >= 0);
+
+    /* Сосед сверху и снизу - по экрану: при группировке это ближайший луч того же устройства. */
+    const auto neighbour = [this, row](const int step) {
+        const QString device = deviceOf(m_traces[row].path);
+
+        for (int i = row + step; i >= 0 && i < m_traces.size(); i += step) {
+            if (!m_grouped || deviceOf(m_traces[i].path) == device) {
+                return i;
+            }
+        }
+
+        return -1;
+    };
+
     const auto move = [this](const int from, const int to) {
         if (to < 0 || to >= m_traces.size()) {
             return;
@@ -2232,21 +3103,160 @@ void WaveformView::showTraceMenu(const int row, const QPoint &globalPos)
 
         std::swap(m_traces[from], m_traces[to]);
         m_selected = to;
+        invalidateRows();
         update();
         emit tracesChanged();
     };
 
-    QAction *up = menu.addAction(QStringLiteral("Выше"), this, [move, row] { move(row, row - 1); });
-    QAction *down = menu.addAction(QStringLiteral("Ниже"), this, [move, row] { move(row, row + 1); });
+    const int above = neighbour(-1);
+    const int below = neighbour(1);
 
-    up->setEnabled(row > 0);
-    down->setEnabled(row < m_traces.size() - 1);
+    menu.addSeparator();
+
+    QAction *up = menu.addAction(QStringLiteral("Выше"), this, [move, row, above] { move(row, above); });
+    QAction *down = menu.addAction(QStringLiteral("Ниже"), this, [move, row, below] { move(row, below); });
+
+    up->setEnabled(above >= 0);
+    down->setEnabled(below >= 0);
 
     menu.addSeparator();
     menu.addAction(QStringLiteral("Убрать"), this, [this, row] { removeTrace(row); });
     menu.addAction(QStringLiteral("Убрать все"), this, [this] { clearTraces(); });
 
     menu.exec(globalPos);
+}
+
+void WaveformView::showFindDialog(const int row)
+{
+    if (row < 0 || row >= m_traces.size() || m_traces[row].signal < 0) {
+        return;
+    }
+
+    /* Один диалог на график: второй поиск заменяет первый. */
+    if (m_findDialog) {
+        m_findDialog->close();
+    }
+
+    const QString path = m_traces[row].path;
+    const SignalInfo &s = m_registry->signal(m_traces[row].signal);
+    const ValueKind kind = s.kind;
+
+    auto *dialog = new QDialog(this);
+
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setObjectName(QStringLiteral("findValueDialog"));
+    dialog->setWindowTitle(QStringLiteral("Найти значение: %1").arg(displayName(m_traces[row])));
+    m_findDialog = dialog;
+
+    auto *layout = new QVBoxLayout(dialog);
+    auto *conditionRow = new QHBoxLayout;
+    auto *op = new QComboBox;
+    auto *values = new QComboBox; // имена значений enum
+    auto *input = new QLineEdit;  // подстрока или число
+    auto *message = new QLabel;
+
+    op->setObjectName(QStringLiteral("findOp"));
+    values->setObjectName(QStringLiteral("findValues"));
+    input->setObjectName(QStringLiteral("findInput"));
+    message->setObjectName(QStringLiteral("findMessage"));
+
+    conditionRow->addWidget(new QLabel(QStringLiteral("Значение")));
+
+    if (kind == ValueKind::Enum) {
+        op->addItems({QStringLiteral("="), QStringLiteral("≠")});
+
+        /* Имена словаря по возрастанию кода: в таком порядке их знают по описанию протокола. */
+        QList<qint64> codes = s.dict ? s.dict->names.keys() : QList<qint64>();
+
+        std::sort(codes.begin(), codes.end());
+
+        for (const qint64 code : codes) {
+            values->addItem(QStringLiteral("%1 (%2)").arg(s.dict->nameOf(code)).arg(code), QVariant::fromValue(code));
+        }
+
+        conditionRow->addWidget(op);
+        conditionRow->addWidget(values, 1);
+        input->hide();
+    } else if (kind == ValueKind::Text) {
+        input->setPlaceholderText(QStringLiteral("содержит текст"));
+        conditionRow->addWidget(input, 1);
+        op->hide();
+        values->hide();
+    } else {
+        op->addItems({QStringLiteral("="), QStringLiteral("≠"), QStringLiteral("<"), QStringLiteral(">")});
+        input->setPlaceholderText(s.unit.isEmpty() ? QStringLiteral("число")
+                                                   : QStringLiteral("число, %1").arg(s.unit));
+        conditionRow->addWidget(op);
+        conditionRow->addWidget(input, 1);
+        values->hide();
+    }
+
+    auto *buttons = new QHBoxLayout;
+    auto *previous = new QPushButton(QStringLiteral("Найти ранее"));
+    auto *next = new QPushButton(QStringLiteral("Найти далее"));
+    auto *close = new QPushButton(QStringLiteral("Закрыть"));
+
+    previous->setObjectName(QStringLiteral("findPrevious"));
+    next->setObjectName(QStringLiteral("findNext"));
+    next->setDefault(true);
+    buttons->addStretch(1);
+    buttons->addWidget(previous);
+    buttons->addWidget(next);
+    buttons->addWidget(close);
+
+    layout->addLayout(conditionRow);
+    layout->addWidget(message);
+    layout->addLayout(buttons);
+
+    const auto search = [this, path, kind, op, values, input, message](const bool forward) {
+        ValueQuery query;
+
+        if (kind == ValueKind::Enum) {
+            if (values->currentIndex() < 0) {
+                message->setText(QStringLiteral("У сигнала нет имён значений"));
+                return;
+            }
+
+            query.op = (op->currentIndex() == 1) ? ValueQuery::Op::NotEqual : ValueQuery::Op::Equal;
+            query.code = values->currentData().toLongLong();
+        } else if (kind == ValueKind::Text) {
+            query.op = ValueQuery::Op::Contains;
+            query.text = input->text();
+        } else {
+            /* Дробную часть пишут и через точку, и через запятую. */
+            bool ok = false;
+
+            query.number = input->text().trimmed().replace(QLatin1Char(','), QLatin1Char('.')).toDouble(&ok);
+
+            if (!ok) {
+                message->setText(QStringLiteral("Введите число"));
+                return;
+            }
+
+            static const ValueQuery::Op ops[] = {ValueQuery::Op::Equal, ValueQuery::Op::NotEqual, ValueQuery::Op::Less,
+                                                 ValueQuery::Op::Greater};
+
+            query.op = ops[qBound(0, op->currentIndex(), 3)];
+        }
+
+        /* Строка луча могла смениться, пока диалог открыт: ищем по пути. */
+        const int current = tracePaths().indexOf(path);
+
+        if (current < 0) {
+            message->setText(QStringLiteral("Луча больше нет на графике"));
+            return;
+        }
+
+        const bool found = findValue(current, query, forward);
+
+        message->setText(found ? QString() : m_hint);
+    };
+
+    connect(previous, &QPushButton::clicked, dialog, [search] { search(false); });
+    connect(next, &QPushButton::clicked, dialog, [search] { search(true); });
+    connect(close, &QPushButton::clicked, dialog, &QDialog::close);
+
+    dialog->show();
 }
 
 void WaveformView::dragEnterEvent(QDragEnterEvent *event)
@@ -2274,6 +3284,376 @@ void WaveformView::dropEvent(QDropEvent *event)
     /* Сигналы встают перед лучом, на который их бросили; мимо лучей - в конец. */
     addSignals(text.split(QLatin1Char('\n')), rowAt(eventPos(event).y()));
     event->acceptProposedAction();
+}
+
+QColor WaveformView::lineColor(const Trace &trace) const
+{
+    return colors().palette[((trace.color % kPaletteSize) + kPaletteSize) % kPaletteSize];
+}
+
+void WaveformView::setDarkTheme(const bool dark)
+{
+    if (m_dark == dark) {
+        return;
+    }
+
+    m_dark = dark;
+    update();
+}
+
+void WaveformView::setHint(const QString &text)
+{
+    if (m_hint == text) {
+        return;
+    }
+
+    m_hint = text;
+    updateStatus();
+}
+
+void WaveformView::placeCursorAt(const int index, const TimeUs time)
+{
+    if (index < 0 || index > 1) {
+        return;
+    }
+
+    m_cursor[index] = time;
+    m_cursorSet[index] = true;
+    m_nextCursor = index ^ 1;
+    updateStatus();
+    update();
+}
+
+bool WaveformView::measure(Trace &trace)
+{
+    if (!m_cursorSet[0] || !m_cursorSet[1] || trace.signal < 0) {
+        return false;
+    }
+
+    const SignalInfo &s = m_registry->signal(trace.signal);
+    const int deviceId = m_registry->group(s.group).device;
+    const QVector<AxisSpan> &spans = spansFor(deviceId, m_registry->now());
+    const TimeUs spanEnd = spans.isEmpty() ? 0 : spans.last().end;
+
+    /*
+     * Ключ кэша - всё, от чего зависит ответ. При идущем приёме ревизия меняется
+     * каждый кадр, но пересчёт - четыре деления пополам на луч, а не проход истории.
+     */
+    if (trace.measureValid && trace.measureFrom == m_cursor[0] && trace.measureTo == m_cursor[1]
+        && trace.measureRevision == m_registry->revision() && trace.measureSpanEnd == spanEnd
+        && trace.measureMode == m_mode && trace.measureSignal == trace.signal) {
+        return true;
+    }
+
+    const TraceReader reader(s.series, m_registry->device(deviceId).clock, m_mode);
+    const TimeUs from = qMin(m_cursor[0], m_cursor[1]);
+    const TimeUs to = qMax(m_cursor[0], m_cursor[1]);
+
+    trace.known1 = valueAtTime(reader, spans, m_cursor[0], trace.value1);
+    trace.known2 = valueAtTime(reader, spans, m_cursor[1], trace.value2);
+
+    /*
+     * В истории только смены значения: смен в (from, to] столько, сколько там
+     * отсчётов, - разность номеров первых отсчётов позже to и позже from. Самый
+     * первый отсчёт сигнала - появление значения, а не смена, его не считаем.
+     */
+    const int afterFrom = qMax(1, reader.lowerBound(from + 1));
+    const int afterTo = reader.lowerBound(to + 1);
+
+    trace.changes = qMax(0, afterTo - afterFrom);
+    trace.measureFrom = m_cursor[0];
+    trace.measureTo = m_cursor[1];
+    trace.measureRevision = m_registry->revision();
+    trace.measureSpanEnd = spanEnd;
+    trace.measureMode = m_mode;
+    trace.measureSignal = trace.signal;
+    trace.measureValid = true;
+
+    return true;
+}
+
+QString WaveformView::measureLine1(const Trace &trace) const
+{
+    const SignalInfo &s = m_registry->signal(trace.signal);
+    const QString dash = QStringLiteral("—");
+
+    return QStringLiteral("%1 → %2").arg(trace.known1 ? shortValue(s, trace.value1) : dash,
+                                        trace.known2 ? shortValue(s, trace.value2) : dash);
+}
+
+QString WaveformView::measureLine2(const Trace &trace) const
+{
+    const SignalInfo &s = m_registry->signal(trace.signal);
+    const QString changes = changesText(trace.changes);
+
+    if (!hasDifference(s) || !trace.known1 || !trace.known2) {
+        return changes;
+    }
+
+    const double delta = Registry::toNumber(s, trace.value2) - Registry::toNumber(s, trace.value1);
+
+    return QStringLiteral("Δ %1 · %2").arg(signedNumber(s, delta), changes);
+}
+
+QString WaveformView::traceMeasureText(const int row)
+{
+    if (row < 0 || row >= m_traces.size() || !measure(m_traces[row])) {
+        return QString();
+    }
+
+    return measureLine1(m_traces[row]) + QStringLiteral(" · ") + measureLine2(m_traces[row]);
+}
+
+int WaveformView::traceChangeCount(const int row)
+{
+    if (row < 0 || row >= m_traces.size() || !measure(m_traces[row])) {
+        return -1;
+    }
+
+    return m_traces[row].changes;
+}
+
+void WaveformView::reveal(const TimeUs t)
+{
+    if (t >= m_viewStart && t <= m_viewStart + m_viewSpan) {
+        update();
+        return;
+    }
+
+    /* Окно встаёт серединой на найденное: слева и справа видно, что было до и после. */
+    setView(t - m_viewSpan / 2, m_viewSpan);
+
+    if (m_hover) {
+        m_hoverTime = xToTime(m_hoverX);
+    }
+
+    updateStatus();
+}
+
+bool WaveformView::stepToChange(const bool forward, const int cursorIndex)
+{
+    const int index = (cursorIndex == 1) ? 1 : 0;
+
+    if (m_selected < 0 || m_selected >= m_traces.size()) {
+        setHint(QStringLiteral("Выберите луч щелчком по имени: стрелки ищут смены его значения"));
+        return false;
+    }
+
+    const Trace &trace = m_traces[m_selected];
+
+    if (trace.signal < 0) {
+        setHint(QStringLiteral("Сигнала луча ещё нет"));
+        return false;
+    }
+
+    const SignalInfo &s = m_registry->signal(trace.signal);
+    const TraceReader reader(s.series, m_registry->device(m_registry->group(s.group).device).clock, m_mode);
+    const TimeUs from = m_cursorSet[index] ? m_cursor[index] : m_viewStart + m_viewSpan / 2;
+
+    /* Смена - сохранённый отсчёт: строго правее - первый позже from, строго левее - последний раньше. */
+    const int i = forward ? reader.lowerBound(from + 1) : reader.lowerBound(from) - 1;
+
+    if (i < 0 || i >= reader.size()) {
+        setHint(forward ? QStringLiteral("Правее смен значения нет") : QStringLiteral("Левее смен значения нет"));
+        return false;
+    }
+
+    const TimeUs t = reader.timeAt(i);
+
+    m_hint.clear();
+    placeCursorAt(index, t);
+    reveal(t);
+
+    return true;
+}
+
+bool WaveformView::findValue(const int row, const ValueQuery &query, const bool forward)
+{
+    if (row < 0 || row >= m_traces.size() || m_traces[row].signal < 0) {
+        setHint(QStringLiteral("Сигнала луча ещё нет"));
+        return false;
+    }
+
+    const Trace &trace = m_traces[row];
+    const SignalInfo &s = m_registry->signal(trace.signal);
+    const TraceReader reader(s.series, m_registry->device(m_registry->group(s.group).device).clock, m_mode);
+
+    /* Без X1 поиск идёт от начала окна, и отрезок, начатый ровно там, тоже годится. */
+    const TimeUs from = m_cursorSet[0] ? m_cursor[0] : m_viewStart;
+    const bool inclusive = !m_cursorSet[0] && forward;
+    TimeUs found = 0;
+
+    if (!findValueStart(reader, s, query, from, forward, inclusive, found)) {
+        setHint(QStringLiteral("%1: %2 такого значения нет")
+                    .arg(displayName(trace), forward ? QStringLiteral("правее") : QStringLiteral("левее")));
+        return false;
+    }
+
+    m_hint.clear();
+    placeCursorAt(0, found);
+    reveal(found);
+
+    return true;
+}
+
+int WaveformView::addBookmark(const TimeUs time, const QString &label)
+{
+    Bookmark bookmark;
+
+    bookmark.time = time;
+    bookmark.label = label;
+
+    /* По времени: новая встаёт после закладок в тот же момент. */
+    const auto it = std::upper_bound(m_bookmarks.begin(), m_bookmarks.end(), time,
+                                     [](const TimeUs t, const Bookmark &b) { return t < b.time; });
+    const int index = static_cast<int>(it - m_bookmarks.begin());
+
+    m_bookmarks.insert(index, bookmark);
+    update();
+    emit bookmarksChanged();
+
+    return index;
+}
+
+void WaveformView::removeBookmark(const int index)
+{
+    if (index < 0 || index >= m_bookmarks.size()) {
+        return;
+    }
+
+    m_bookmarks.remove(index);
+    update();
+    emit bookmarksChanged();
+}
+
+void WaveformView::renameBookmark(const int index, const QString &label)
+{
+    if (index < 0 || index >= m_bookmarks.size() || m_bookmarks[index].label == label) {
+        return;
+    }
+
+    m_bookmarks[index].label = label;
+    update();
+    emit bookmarksChanged();
+}
+
+bool WaveformView::gotoBookmark(const bool forward)
+{
+    const TimeUs centre = m_viewStart + m_viewSpan / 2;
+    int target = -1;
+
+    for (int i = 0; i < m_bookmarks.size(); i++) {
+        const TimeUs t = m_bookmarks[i].time;
+
+        if (forward && t > centre) {
+            target = i;
+            break;
+        }
+
+        if (!forward && t < centre) {
+            target = i;
+        }
+    }
+
+    if (target < 0) {
+        setHint(m_bookmarks.isEmpty() ? QStringLiteral("Закладок нет: B ставит закладку")
+                                      : (forward ? QStringLiteral("Правее закладок нет")
+                                                 : QStringLiteral("Левее закладок нет")));
+        return false;
+    }
+
+    m_hint.clear();
+    setView(m_bookmarks[target].time - m_viewSpan / 2, m_viewSpan);
+
+    if (m_hover) {
+        m_hoverTime = xToTime(m_hoverX);
+    }
+
+    updateStatus();
+
+    return true;
+}
+
+void WaveformView::promptBookmark(const TimeUs time)
+{
+    bool ok = false;
+    const QString label = QInputDialog::getText(this, QStringLiteral("Закладка"),
+                                                QStringLiteral("Подпись закладки (можно оставить пустой):"),
+                                                QLineEdit::Normal, QString(), &ok);
+
+    if (ok) {
+        addBookmark(time, label.trimmed());
+    }
+}
+
+void WaveformView::showBookmarkMenu(const int index, const QPoint &globalPos)
+{
+    QMenu menu(this);
+
+    menu.addAction(QStringLiteral("Переименовать…"), this, [this, index] {
+        bool ok = false;
+        const QString label = QInputDialog::getText(this, QStringLiteral("Закладка"),
+                                                    QStringLiteral("Подпись закладки (можно оставить пустой):"),
+                                                    QLineEdit::Normal, m_bookmarks[index].label, &ok);
+
+        if (ok) {
+            renameBookmark(index, label.trimmed());
+        }
+    });
+    menu.addAction(QStringLiteral("Удалить"), this, [this, index] { removeBookmark(index); });
+    menu.exec(globalPos);
+}
+
+void WaveformView::finishSelection(const int x)
+{
+    const QRect plot = plotRect();
+    const int x0 = qBound(plot.left(), qMin(m_selectFromX, x), plot.right() + 1);
+    const int x1 = qBound(plot.left(), qMax(m_selectFromX, x), plot.right() + 1);
+
+    m_selecting = false;
+    update();
+
+    /* Узкое выделение - скорее дрогнувшая рука: масштаб не трогаем. */
+    if (x1 - x0 < kMinSelectPx) {
+        return;
+    }
+
+    const TimeUs from = xToTime(x0);
+
+    setView(from, xToTime(x1) - from);
+
+    if (m_hover) {
+        m_hoverTime = xToTime(m_hoverX);
+    }
+
+    updateStatus();
+}
+
+QString WaveformView::helpText()
+{
+    return QStringLiteral(
+        "Мышь над графиком:\n"
+        "  колесо - масштаб вокруг указателя;\n"
+        "  левая кнопка с протяжкой - сдвиг окна (выключает слежение);\n"
+        "  Shift + левая кнопка с протяжкой - выделить участок и показать его во всё окно;\n"
+        "  правая кнопка - курсоры X1 и X2 по очереди (липнут к сменам значений, Alt - не липнут);\n"
+        "  левая кнопка у линии курсора - перетащить курсор.\n"
+        "Шкала времени сверху:\n"
+        "  левая кнопка - X1, правая - X2 (можно вести, не отпуская);\n"
+        "  двойной щелчок - закладка; правая кнопка по флажку - переименовать или удалить.\n"
+        "Колонка имён:\n"
+        "  щелчок - выбрать луч, протяжка по вертикали - переставить;\n"
+        "  правая кнопка - меню луча: вид, порядок, «Найти значение…», убрать;\n"
+        "  щелчок по заголовку группы - свернуть или развернуть;\n"
+        "  колесо - прокрутка списка.\n"
+        "Клавиши (фокус на графике):\n"
+        "  → / ← - X1 на следующую / предыдущую смену значения выбранного луча;\n"
+        "  Shift + → / ← - то же для X2;\n"
+        "  Ctrl + → / ← - к следующей / предыдущей закладке;\n"
+        "  B - закладка в X1 (без X1 - под указателем);\n"
+        "  Delete - убрать выбранный луч; Esc - отменить перетаскивание или выделение.\n"
+        "Когда стоят оба курсора, справа от имени луча - значения в X1 и X2,\n"
+        "разность (у чисел) и число смен значения между курсорами.");
 }
 
 } // namespace um

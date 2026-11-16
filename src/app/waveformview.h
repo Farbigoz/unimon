@@ -8,22 +8,48 @@
  * на экране и оживает, когда появится. История хранится в реестре, поэтому луч
  * сразу показывает всё, что было принято до его добавления.
  *
- * Управление: колесо - масштаб, левая кнопка - сдвиг, правая - курсоры X1 и X2
- * по очереди (примагничиваются к сменам значений, Alt отключает), правая кнопка
- * по имени луча - меню луча, Delete - убрать выбранный луч. Левая кнопка по имени
- * луча выбирает его; если, не отпуская, потянуть по вертикали (дальше четырёх
- * пикселей), луч берётся и переставляется: место вставки показано линией, у
- * верхнего и нижнего края список прокручивается сам, отпускание ставит луч туда.
- * Esc, потеря фокуса и потерянное отпускание перестановку отменяют. Левая кнопка у линии
- * поставленного курсора (в пяти пикселях) берёт курсор и ведёт его за указателем,
- * окно при этом стоит; первое же движение выключает слежение, иначе курсор уехал
- * бы из-под указателя вместе с окном (одно нажатие слежение не трогает). По шкале
- * времени сверху (в пределах графика): левая кнопка ставит X1, правая - X2, и
- * курсор можно вести, не отпуская кнопку. Перетаскивание кончается и тогда, когда
- * отпускание досталось не виджету: движение без кнопки, потеря фокуса, меню луча.
- * Внизу полоса прокрутки по времени (весь захват от нуля до "сейчас"): ползунок
- * ставит окно по положению, стрелки и щелчки сдвигают его на 1/10 и 9/10 ширины;
- * любой сдвиг выключает слежение.
+ * Управление (полный список для пользователя - helpText()):
+ *  - колесо - масштаб, левая кнопка - сдвиг, правая - курсоры X1 и X2 по очереди
+ *    (примагничиваются к сменам значений, Alt отключает);
+ *  - Shift + левая кнопка с протяжкой - выделение участка по времени, отпускание
+ *    ставит на него окно (выделение уже нескольких пикселей не считается, Esc отменяет);
+ *  - правая кнопка по имени луча - меню луча (вид, порядок, "Найти значение...",
+ *    убрать), Delete - убрать выбранный луч;
+ *  - стрелки влево и вправо ставят X1 на соседнюю смену значения выбранного луча
+ *    (с Shift - X2), Ctrl со стрелками - переход к соседней закладке, B - закладка;
+ *  - левая кнопка по имени луча выбирает его; если, не отпуская, потянуть по
+ *    вертикали (дальше четырёх пикселей), луч берётся и переставляется: место
+ *    вставки показано линией, у верхнего и нижнего края список прокручивается сам,
+ *    отпускание ставит луч туда. Esc, потеря фокуса и потерянное отпускание
+ *    перестановку отменяют;
+ *  - левая кнопка у линии поставленного курсора (в пяти пикселях) берёт курсор и
+ *    ведёт его за указателем, окно при этом стоит; первое же движение выключает
+ *    слежение, иначе курсор уехал бы из-под указателя вместе с окном;
+ *  - по шкале времени сверху (в пределах графика): левая кнопка ставит X1, правая -
+ *    X2, и курсор можно вести, не отпуская кнопку; двойной щелчок ставит закладку,
+ *    правая кнопка по флажку закладки - её меню.
+ * Перетаскивание кончается и тогда, когда отпускание досталось не виджету:
+ * движение без кнопки, потеря фокуса, меню луча. Внизу полоса прокрутки по
+ * времени (весь захват от нуля до "сейчас"): ползунок ставит окно по положению,
+ * стрелки и щелчки сдвигают его на 1/10 и 9/10 ширины; любой сдвиг выключает слежение.
+ *
+ * Когда стоят оба курсора, справа от имени луча вместо значения - измерение:
+ * значения в X1 и X2, у чисел разность (X2 - X1), и сколько раз значение сменилось
+ * между курсорами. Смены считаются по номерам отсчётов (в истории хранятся только
+ * смены), поэтому повтор того же значения после разрыва приёма тоже считается.
+ *
+ * Группировка (setGrouped): лучи одного устройства (первая часть пути до "/") идут
+ * подряд под строкой-заголовком, группы - в порядке первого луча устройства, внутри
+ * группы - в порядке traceConfigs(); сам список лучей группировка не переставляет.
+ * Заголовок сворачивает группу щелчком. Перестановка мышью при группировке не
+ * выводит луч из его группы. Если все лучи с одного устройства или включена
+ * группировка, имена пишутся без устройства, полный путь - в подсказке.
+ *
+ * Закладки - отметки на оси времени с подписью; относятся к захвату и, как курсоры,
+ * снимаются при сбросе реестра.
+ *
+ * Тема (setDarkTheme): тёмная, как у логического анализатора (по умолчанию), или
+ * светлая; у светлой свои цвета лучей и состояний, темнее, чтобы читались на белом.
  *
  * Шкала подписывается либо временем от начала захвата, либо реальным временем
  * (время суток по часам ПК); в обоих случаях деления стоят на круглых значениях
@@ -55,11 +81,14 @@
 #include <QColor>
 #include <QHash>
 #include <QLine>
+#include <QPointer>
 #include <QRect>
+#include <QSet>
 #include <QStringList>
 #include <QVector>
 #include <QWidget>
 
+class QDialog;
 class QScrollBar;
 class QTimer;
 
@@ -67,6 +96,49 @@ namespace um {
 
 /* Цвет полосы состояния по значению enum: 0 - приглушённый серый, остальные из палитры по кругу. */
 QColor stateValueColor(qint64 value);
+
+/* То же для темы графика: у светлой свой ряд цветов, темнее. stateValueColor(v) - тёмная тема. */
+QColor stateValueColor(qint64 value, bool dark);
+
+/*
+ * Условие поиска по значению луча. Какие поля работают, зависит от вида сигнала:
+ * enum - Equal и NotEqual с code; строка - Contains с text (без учёта регистра);
+ * остальные - Equal, NotEqual, Less, Greater с number в показываемых единицах
+ * (с масштабом и смещением, как Registry::toNumber).
+ */
+struct ValueQuery {
+    enum class Op {
+        Equal,
+        NotEqual,
+        Less,
+        Greater,
+        Contains,
+    };
+
+    Op op = Op::Equal;
+    double number = 0.0;
+    qint64 code = 0;
+    QString text;
+};
+
+/* Выполнено ли условие для сохранённого значения value сигнала signal. */
+bool valueMatches(const SignalInfo &signal, const ValueQuery &query, qint64 value);
+
+/*
+ * Поиск начала отрезка, где условие выполнено. Начало отрезка - отсчёт, на котором
+ * условие стало выполняться: первый отсчёт сигнала или эпохи устройства, либо
+ * отсчёт после невыполненного. forward - первое такое начало позже from (не раньше,
+ * если inclusive), иначе - последнее раньше from (не позже, если inclusive).
+ * Проход по отсчётам линейный: это ответ на действие пользователя, а не кадр.
+ */
+bool findValueStart(const TraceReader &reader, const SignalInfo &signal, const ValueQuery &query, TimeUs from,
+                    bool forward, bool inclusive, TimeUs &found);
+
+/* Отметка на оси времени. */
+struct Bookmark {
+    TimeUs time = 0;
+    QString label;
+};
 
 /*
  * Где пишется подпись полосы box в видимой части visible: от левого края видимого
@@ -159,10 +231,76 @@ public:
     /* Стоит ли курсор X1 (index 0) или X2 (index 1); time получает его положение на оси. */
     bool cursor(int index, TimeUs *time = nullptr) const;
 
+    /* Ставит курсор X1 (index 0) или X2 (index 1) в момент time; окно не трогает. */
+    void placeCursorAt(int index, TimeUs time);
+
+    /*
+     * Измерение по лучу между курсорами: "RUN → STOP · 3 смены", у чисел ещё
+     * "Δ +2.5 В". Пустая строка, если стоит не оба курсора или сигнала ещё нет.
+     */
+    QString traceMeasureText(int row);
+
+    /* Сколько раз значение луча сменилось между курсорами; -1, если стоит не оба курсора или сигнала нет. */
+    int traceChangeCount(int row);
+
+    /*
+     * Курсор X1 (cursorIndex 0) или X2 (1) - на ближайшую смену значения выбранного
+     * луча правее (forward) или левее текущего положения курсора, а если курсор не
+     * стоит - середины окна. Смена вне окна - окно сдвигается к ней, слежение
+     * выключается. false (и подсказка в статусе), если луч не выбран или смены нет.
+     */
+    bool stepToChange(bool forward, int cursorIndex = 0);
+
+    /*
+     * Поиск по значению луча row: X1 - на начало ближайшего отрезка, где условие
+     * выполнено, правее (forward) или левее X1, а без X1 - от начала окна. Найденное
+     * место показывается, как в stepToChange(). false и сообщение в статусе, если не найдено.
+     */
+    bool findValue(int row, const ValueQuery &query, bool forward);
+
+    /* Группировка лучей по устройству. */
+    bool grouped() const { return m_grouped; }
+    void setGrouped(bool on);
+
+    /* Свёрнута ли группа устройства device (первая часть пути). */
+    bool groupCollapsed(const QString &device) const { return m_collapsed.contains(device); }
+    void setGroupCollapsed(const QString &device, bool collapsed);
+
+    /* Строка заголовка группы на экране; пустой прямоугольник, если группировка выключена или группы нет. */
+    QRect groupHeaderRect(const QString &device) const;
+
+    /* Строка луча на экране (во всю ширину); пустой прямоугольник, если луч в свёрнутой группе. */
+    QRect traceRect(int row) const;
+
+    /* Имя луча так, как оно написано в колонке имён (без устройства, см. описание выше). */
+    QString traceDisplayName(int row) const;
+
+    /* Закладки по возрастанию времени. */
+    QVector<Bookmark> bookmarks() const { return m_bookmarks; }
+
+    /* Добавляет закладку; возвращает её номер в bookmarks(). */
+    int addBookmark(TimeUs time, const QString &label);
+    void removeBookmark(int index);
+    void renameBookmark(int index, const QString &label);
+
+    /*
+     * Окно - серединой на ближайшую закладку правее (forward) или левее середины
+     * окна, слежение выключается. false, если такой закладки нет.
+     */
+    bool gotoBookmark(bool forward);
+
+    /* Тема графика: true - тёмная (по умолчанию), false - светлая. */
+    bool darkTheme() const { return m_dark; }
+    void setDarkTheme(bool dark);
+
+    /* Справка по управлению графиком для пользователя: все клавиши и действия мыши. */
+    static QString helpText();
+
 signals:
     void followChanged(bool on);
     void statusChanged(const QString &text);
     void tracesChanged();
+    void bookmarksChanged();
 
     /* Изменился scaleText(): масштаб, ширина графика или вид подписей шкалы. */
     void scaleChanged(const QString &text);
@@ -175,6 +313,8 @@ protected:
     void mousePressEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
+    void mouseDoubleClickEvent(QMouseEvent *event) override;
+    bool event(QEvent *event) override;
     void leaveEvent(QEvent *event) override;
     void focusOutEvent(QFocusEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
@@ -189,10 +329,35 @@ private:
         int color = 0;   // номер цвета: закреплён за лучом и не меняется при перестановках
         TraceStyle style = TraceStyle::Auto;
 
-        /* Имя, укороченное под ширину elidedWidth: пересчитывается, только когда ширина изменилась. */
+        /* Имя, укороченное под ширину elidedWidth: пересчитывается, только когда ширина или вид имени изменились. */
         QString elidedName;
         int elidedWidth = -1;
+        bool elidedShort = false;
+
+        /* Измерение между курсорами: считается заново, только когда изменилось что-то из ключа. */
+        TimeUs measureFrom = 0;
+        TimeUs measureTo = 0;
+        quint64 measureRevision = 0;
+        TimeUs measureSpanEnd = 0;
+        TimeMode measureMode = TimeMode::Device;
+        int measureSignal = -1;
+        bool measureValid = false;
+        bool known1 = false;
+        bool known2 = false;
+        qint64 value1 = 0;
+        qint64 value2 = 0;
+        int changes = 0;
     };
+
+    /* Строка списка: луч (trace >= 0) или заголовок группы (group >= 0). top - от начала списка, без прокрутки. */
+    struct RowItem {
+        int trace = -1;
+        int group = -1;
+        int top = 0;
+        int height = 0;
+    };
+
+    struct Colors;
 
     /* Разметка шкалы в "времени подписи" t + offset: offset = 0, кроме режима реального времени. */
     struct RulerScale {
@@ -212,8 +377,19 @@ private:
     TimeUs usPerPixel() const;
 
     int rowHeight(const Trace &trace) const;
+
+    /* Строки списка сверху вниз; пересчитываются после invalidateRows() (и в начале каждого кадра). */
+    const QVector<RowItem> &rowItems() const;
+    void invalidateRows();
+    static QString deviceOf(const QString &path);
+    bool shortNames() const;
+    QString displayName(const Trace &trace) const;
+
+    /* Верх строки луча на экране; для луча в свёрнутой группе - false. */
+    bool rowShown(int row) const;
     int rowTop(int row) const;
     int rowAt(int y) const;
+    int headerAt(int y) const;
     int contentHeight() const;
     void updateScrollBar();
     void updateHScroll();
@@ -221,7 +397,8 @@ private:
     void onHScrollAction(int action);
     void cancelDrags();
 
-    /* Перестановка лучей мышью за имя. */
+    /* Перестановка лучей мышью за имя: места вставки - среди строк dragCandidates(). */
+    QVector<int> dragCandidates() const;
     int insertionAt(int y) const;
     int insertionY(int index) const;
     void moveRowDrag(int y);
@@ -248,15 +425,44 @@ private:
     TimeUs snapToEdge(TimeUs t) const;
     void zoomAround(TimeUs anchor, double factor);
     void showTraceMenu(int row, const QPoint &globalPos);
+    void showFindDialog(int row);
     void resolve(int signalId);
     void updateStatus();
+    void setHint(const QString &text);
 
-    void drawRuler(QPainter &p, const QRect &plot);
+    const Colors &colors() const;
+    QColor lineColor(const Trace &trace) const;
+
+    /* Измерение между курсорами по лучу (из кэша луча); false - стоит не оба курсора или сигнала нет. */
+    bool measure(Trace &trace);
+    QString measureLine1(const Trace &trace) const;
+    QString measureLine2(const Trace &trace) const;
+
+    /* Показать момент t: если он вне окна, окно встаёт на него серединой и слежение выключается. */
+    void reveal(TimeUs t);
+
+    /* Закладки: флажки на шкале (по одному на закладку в окне, номер - в m_bookmarks). */
+    struct Flag {
+        int index = -1;
+        int x = 0;
+        QRect plate;
+        QString text;
+    };
+
+    QVector<Flag> bookmarkFlags() const;
+    int flagAt(const QPoint &pos) const;
+    void promptBookmark(TimeUs time);
+    void showBookmarkMenu(int index, const QPoint &globalPos);
+
+    void finishSelection(int x);
+
+    void drawRuler(QPainter &p, const QRect &plot, const QVector<Flag> &flags);
+    void drawHeader(QPainter &p, const RowItem &item, const QRect &plot);
     void drawRow(QPainter &p, int row, const QRect &plot, TimeUs now);
     void drawBit(QPainter &p, const QRect &r, const QColor &color);
     void drawState(QPainter &p, const QRect &r, const QColor &color, const SignalInfo &signal);
     void drawAnalog(QPainter &p, const QRect &r, const QColor &color, const SignalInfo &signal, QString &scaleText);
-    void drawCursors(QPainter &p, const QRect &plot);
+    void drawCursors(QPainter &p, const QRect &plot, const QVector<Flag> &flags);
 
     Registry *m_registry;
     QVector<Trace> m_traces;
@@ -308,6 +514,30 @@ private:
 
     int m_idleFrames = 0; // кадры таймера, пропущенные, пока окно стоит
 
+    /* Выделение участка по времени (Shift + левая кнопка): от m_selectFromX до m_selectToX. */
+    bool m_selecting = false;
+    int m_selectFromX = 0;
+    int m_selectToX = 0;
+
+    /* Группировка и строки списка (см. rowItems()). */
+    bool m_grouped = false;
+    QSet<QString> m_collapsed;
+    mutable QVector<RowItem> m_items;
+    mutable QVector<int> m_itemOfTrace; // номер строки луча в m_items или -1
+    mutable QStringList m_groupNames;   // устройства групп по порядку
+    mutable bool m_itemsDirty = true;
+    mutable bool m_shortNames = false; // имена без устройства, см. описание выше
+
+    QVector<Bookmark> m_bookmarks;
+    QPointer<QDialog> m_findDialog;
+
+    /* Курсор X1 до нажатия по шкале: двойной щелчок ставит закладку и возвращает X1 на место. */
+    bool m_rulerPressSet = false;
+    TimeUs m_rulerPressCursor = 0;
+
+    bool m_dark = true;
+
+    QString m_hint; // подсказка в конце статуса: до следующего действия
     QString m_status;
     QString m_scale;
 

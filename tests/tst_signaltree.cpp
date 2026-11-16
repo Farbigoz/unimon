@@ -1,5 +1,10 @@
 #include "app/signaltreemodel.h"
 
+#include <QBrush>
+#include <QGuiApplication>
+#include <QIcon>
+#include <QImage>
+#include <QPalette>
 #include <QSignalSpy>
 #include <QtTest>
 
@@ -93,6 +98,43 @@ QStringList changedNodes(const QSignalSpy &spy)
 
         if (first.data(SignalTreeModel::PathRole).toString().isEmpty()
             && args.at(2).value<QVector<int>>().contains(Qt::CheckStateRole)) {
+            out.append(first.data(SignalTreeModel::KeyRole).toString());
+        }
+    }
+
+    return out;
+}
+
+/* Устройство отправило пакет "сейчас" по часам реестра. */
+void speak(Registry &registry, const QString &name)
+{
+    registry.device(registry.ensureDevice(name, QStringLiteral("test"))).clock.feed(registry.now(), 1 * kSec);
+}
+
+/* Цвет в центре значка связи устройства; невалидный, если значка нет. */
+QColor dotColor(const QModelIndex &index)
+{
+    const QIcon icon = index.data(Qt::DecorationRole).value<QIcon>();
+
+    if (icon.isNull()) {
+        return QColor();
+    }
+
+    const QImage image = icon.pixmap(16, 16).toImage();
+
+    return image.pixelColor(image.width() / 2, image.height() / 2);
+}
+
+/* Устройства (ключи), которым объявлена смена связи: dataChanged колонки имени с ролью Decoration. */
+QStringList linkChanges(const QSignalSpy &spy)
+{
+    QStringList out;
+
+    for (const QList<QVariant> &args : spy) {
+        const QModelIndex first = args.at(0).toModelIndex();
+
+        if (first.column() == SignalTreeModel::ColName && !first.parent().isValid()
+            && args.at(2).value<QVector<int>>().contains(Qt::DecorationRole)) {
             out.append(first.data(SignalTreeModel::KeyRole).toString());
         }
     }
@@ -640,6 +682,134 @@ private slots:
         const QModelIndex age = model.index(state.row(), SignalTreeModel::ColAge, state.parent());
 
         QCOMPARE(age.data(Qt::DisplayRole).toString(), QStringLiteral("2.0 с"));
+    }
+
+    void silentDeviceIsMarkedAndRecovers()
+    {
+        Registry registry;
+        SignalTreeModel model(&registry);
+
+        /* Захват идёт уже 10 с: устройство, не подавшее голоса, молчит все 10. */
+        registry.startClock(monoNowUs() - 10 * kSec);
+        fill(registry);
+        speak(registry, QStringLiteral("1A"));
+
+        const QModelIndex live = findKey(model, QStringLiteral("1A"));
+        const QModelIndex silent = findKey(model, QStringLiteral("2B"));
+
+        QVERIFY(dotColor(live).green() > dotColor(live).red());
+        QVERIFY(dotColor(silent).red() > dotColor(silent).green());
+        QVERIFY(!live.data(Qt::ForegroundRole).isValid());
+        QCOMPARE(silent.data(Qt::ForegroundRole).value<QBrush>(),
+                 QBrush(QGuiApplication::palette().color(QPalette::Disabled, QPalette::Text)));
+        QVERIFY(!live.data(Qt::ToolTipRole).toString().contains(QStringLiteral("нет данных")));
+        QVERIFY2(silent.data(Qt::ToolTipRole).toString().startsWith(QStringLiteral("нет данных 10 с")),
+                 qPrintable(silent.data(Qt::ToolTipRole).toString()));
+
+        /* Значок - только в колонке имени устройства; приглушён весь ряд, а у группы отметки нет. */
+        QVERIFY(!model.index(silent.row(), SignalTreeModel::ColValue).data(Qt::DecorationRole).isValid());
+        QVERIFY(model.index(silent.row(), SignalTreeModel::ColAge).data(Qt::ForegroundRole).isValid());
+        QVERIFY(!findKey(model, QStringLiteral("2B/G")).data(Qt::DecorationRole).isValid());
+        QVERIFY(!findSignal(model, QStringLiteral("2B/G/S")).data(Qt::DecorationRole).isValid());
+
+        /* Устройства вставлялись молчащими, а 1A потом заговорило: первый тик объявляет это. */
+        QSignalSpy spy(&model, &QAbstractItemModel::dataChanged);
+
+        model.refreshValues();
+        QCOMPARE(linkChanges(spy), (QStringList{QStringLiteral("1A")}));
+
+        /* Дальше без смен состояния - ни одного объявления. */
+        spy.clear();
+        model.refreshValues();
+        model.refreshValues();
+        QCOMPARE(linkChanges(spy), QStringList());
+
+        /* 2B заговорило: объявлено только оно. */
+        speak(registry, QStringLiteral("2B"));
+        model.refreshValues();
+        QCOMPARE(linkChanges(spy), (QStringList{QStringLiteral("2B")}));
+        QVERIFY(dotColor(silent).green() > dotColor(silent).red());
+        QVERIFY(!silent.data(Qt::ForegroundRole).isValid());
+
+        /* Захват "постарел" на 10 с: 1A молчит уже 10 с, 2B только что говорило. */
+        spy.clear();
+        registry.startClock(monoNowUs() - 20 * kSec);
+        speak(registry, QStringLiteral("2B"));
+        model.refreshValues();
+        QCOMPARE(linkChanges(spy), (QStringList{QStringLiteral("1A")}));
+        QVERIFY(dotColor(live).red() > dotColor(live).green());
+
+        /* 1A снова заговорило. */
+        spy.clear();
+        speak(registry, QStringLiteral("1A"));
+        model.refreshValues();
+        QCOMPARE(linkChanges(spy), (QStringList{QStringLiteral("1A")}));
+        QVERIFY(dotColor(live).green() > dotColor(live).red());
+
+        /* Роли в объявлении - ровно те, что поменялись. */
+        const QVector<int> roles = spy.first().at(2).value<QVector<int>>();
+
+        QCOMPARE(roles.size(), 3);
+        QVERIFY(roles.contains(Qt::DecorationRole) && roles.contains(Qt::ForegroundRole)
+                && roles.contains(Qt::ToolTipRole));
+    }
+
+    void stoppedClockHasNoSilentMarks()
+    {
+        Registry registry;
+        SignalTreeModel model(&registry);
+
+        registry.startClock(monoNowUs() - 40 * kSec);
+        fill(registry);
+        model.refreshValues();
+
+        const QModelIndex a = findKey(model, QStringLiteral("1A"));
+        const QModelIndex b = findKey(model, QStringLiteral("2B"));
+
+        QVERIFY(dotColor(a).red() > dotColor(a).green());
+
+        /* Остановка захвата: устройства замолчали "навсегда", но это уже не отметка. */
+        QSignalSpy spy(&model, &QAbstractItemModel::dataChanged);
+
+        registry.stopClock(60 * kSec);
+        model.refreshValues();
+        QCOMPARE(linkChanges(spy), (QStringList{QStringLiteral("1A"), QStringLiteral("2B")}));
+
+        for (const QModelIndex &index : {a, b}) {
+            QVERIFY(dotColor(index).isValid());
+            QCOMPARE(dotColor(index), dotColor(a));
+            QVERIFY(!index.data(Qt::ForegroundRole).isValid());
+            QVERIFY(!index.data(Qt::ToolTipRole).toString().contains(QStringLiteral("нет данных")));
+        }
+
+        /* Нейтральный значок не зелёный и не красный. */
+        QVERIFY(qAbs(dotColor(a).red() - dotColor(a).green()) < 40);
+
+        spy.clear();
+        model.refreshValues();
+        QCOMPARE(linkChanges(spy), QStringList());
+
+        /* Захват пошёл снова и давно: оба молчат. */
+        registry.startClock(monoNowUs() - 60 * kSec);
+        model.refreshValues();
+        QCOMPARE(linkChanges(spy), (QStringList{QStringLiteral("1A"), QStringLiteral("2B")}));
+        QVERIFY(dotColor(a).red() > dotColor(a).green());
+    }
+
+    void deviceAddedWhileStoppedIsNeutral()
+    {
+        Registry registry;
+        SignalTreeModel model(&registry);
+
+        /* Часы не запущены (открытый файл): отметки "молчит" нет, а тик ничего не объявляет. */
+        fill(registry);
+
+        QSignalSpy spy(&model, &QAbstractItemModel::dataChanged);
+
+        model.refreshValues();
+        QCOMPARE(linkChanges(spy), QStringList());
+        QVERIFY(!findKey(model, QStringLiteral("1A")).data(Qt::ForegroundRole).isValid());
+        QVERIFY(dotColor(findKey(model, QStringLiteral("1A"))).isValid());
     }
 };
 
