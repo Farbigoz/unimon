@@ -363,6 +363,104 @@ private slots:
         QVERIFY(reader.ingest()->totals().held >= 1);
     }
 
+    void marksTravelWithCapture()
+    {
+        QTemporaryDir dir;
+
+        QVERIFY(dir.isValid());
+
+        Engine engine;
+        const quint16 port = freePort();
+        const QString statePath = QStringLiteral("3A/CH/STATE");
+        QString error;
+
+        QVERIFY(port != 0);
+        engine.startUdp(port);
+
+        Device device(port);
+
+        device.sendSchema();
+        device.sendData(1, -5);
+        QTRY_COMPARE(snapshot(*engine.registry(), statePath).values, QVector<qint64>({1}));
+        engine.stopSources();
+        QVERIFY(engine.captureState() == Engine::CaptureState::Stopped);
+
+        /* Метки несохранённого захвата живут в памяти. */
+        Mark point;
+
+        point.start = 1000;
+        point.signal = statePath;
+        point.text = QStringLiteral("странное место");
+
+        const int id = engine.marks()->add(point);
+
+        engine.marks()->setNote(QStringLiteral("стенд 2"));
+        QVERIFY(engine.marksFile().isEmpty());
+
+        /* Сохранили захват - метки легли рядом и дальше ведутся в этом файле. */
+        const QString saved = dir.filePath(QStringLiteral("with marks.umrec"));
+        const QString marksFile = MarkStore::markFileFor(saved);
+
+        QVERIFY2(engine.saveCapture(saved, &error), qPrintable(error));
+        QVERIFY(QFileInfo::exists(marksFile));
+        QCOMPARE(engine.marksFile(), marksFile);
+
+        Mark interval;
+
+        interval.interval = true;
+        interval.start = 5000;
+        interval.end = 2000;
+        interval.author = MarkAuthor::Agent;
+        engine.marks()->add(interval);
+
+        /* Другой экземпляр открывает файл и видит обе метки и описание. */
+        Engine reader;
+
+        QVERIFY2(reader.openCapture(saved, &error), qPrintable(error));
+        QCOMPARE(reader.marks()->marks().size(), 2);
+        QCOMPARE(reader.marks()->note(), QStringLiteral("стенд 2"));
+        QCOMPARE(reader.marks()->find(id)->text, QStringLiteral("странное место"));
+        QCOMPARE(reader.marks()->marks()[1].start, TimeUs(2000));
+        QCOMPARE(reader.marks()->marks()[1].end, TimeUs(5000));
+        QVERIFY(reader.marks()->marks()[1].author == MarkAuthor::Agent);
+
+        /* Правка в открытом захвате сразу пишется в файл. */
+        reader.marks()->remove(id);
+
+        MarkStore check;
+
+        QVERIFY2(check.load(marksFile, &error), qPrintable(error));
+        QCOMPARE(check.marks().size(), 1);
+
+        /* Номера не переиспользуются: новая метка получает следующий номер, а не номер удалённой. */
+        QCOMPARE(reader.marks()->add(point), 3);
+
+        /* Меток и описания не осталось - файла меток нет. */
+        reader.marks()->clear();
+        QVERIFY(!QFileInfo::exists(marksFile));
+
+        /* Очистка и новый захват метки стирают. */
+        engine.clearCapture();
+        QVERIFY(engine.marks()->isEmpty());
+        QVERIFY(engine.marksFile().isEmpty());
+
+        /* Испорченный файл меток не мешает открыть захват и не затирается. */
+        const QByteArray garbage("{ not json");
+
+        {
+            QFile bad(marksFile);
+
+            QVERIFY(bad.open(QIODevice::WriteOnly));
+            bad.write(garbage);
+        }
+
+        QVERIFY2(reader.openCapture(saved, &error), qPrintable(error));
+        QVERIFY(reader.marks()->isEmpty());
+        QVERIFY(reader.captureNote().contains(QStringLiteral("метки не прочитаны")));
+        reader.marks()->add(point);
+        QCOMPARE(QFileInfo(marksFile).size(), qint64(garbage.size()));
+    }
+
     void failedSourceDoesNotStartCapture()
     {
         Engine engine;

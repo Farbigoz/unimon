@@ -29,6 +29,9 @@ class Engine;
 class PlotTab;
 class SignalFilterModel;
 class SignalTreeModel;
+class CaptureQuery;
+class MarksPanel;
+class McpServer;
 class SourcesPanel;
 
 class MainWindow : public QMainWindow
@@ -107,6 +110,11 @@ private:
 
     /* Окно "Управление и клавиши": клавиши окна собираются из действий меню, график - из WaveformView::helpText(). */
     void showShortcuts();
+
+    /* Сервер MCP: через него агент читает открытый захват и ставит свои метки. */
+    void setMcpEnabled(bool on);
+    void updateAgentState();
+    QString mcpUrl() const;
     QString shortcutsHtml() const;
 
     void askOpenCapture();
@@ -123,6 +131,7 @@ private:
     QTreeView *m_tree;
     QTabWidget *m_tabs;
     QLabel *m_totals;
+    QLabel *m_agent = nullptr; // состояние сервера MCP в строке состояния
     QLabel *m_capture;
     QMenu *m_recentMenu = nullptr;
     QAction *m_newPlot = nullptr;
@@ -132,6 +141,11 @@ private:
     QAction *m_themeLight = nullptr;
     QAction *m_themeDark = nullptr;
     SourcesPanel *m_sources = nullptr;
+    MarksPanel *m_marksPanel = nullptr;
+    CaptureQuery *m_query = nullptr;
+    McpServer *m_mcp = nullptr;
+    QAction *m_mcpAction = nullptr;
+    quint64 m_agentRequests = 0;
 
     Session m_session;
     std::function<bool()> m_eraseConfirm;

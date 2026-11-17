@@ -404,6 +404,12 @@ bool Session::save(const QString &path, QString *error) const
     src.insert(QStringLiteral("adapters"), QJsonArray::fromStringList(sources.adapters));
     o.insert(QStringLiteral("sources"), src);
 
+    QJsonObject mcp;
+
+    mcp.insert(QStringLiteral("enabled"), mcpEnabled);
+    mcp.insert(QStringLiteral("port"), mcpPort);
+    o.insert(QStringLiteral("mcp"), mcp);
+
     const QString dir = QFileInfo(path).absolutePath();
 
     if (!QDir().mkpath(dir)) {
@@ -471,6 +477,12 @@ bool Session::load(const QString &path, Session &out, QString *error)
 
     /* Старые файлы без этих ключей читаются: остаются значения по умолчанию. */
     s.darkTheme = o.value(QStringLiteral("theme")).toString() != QLatin1String("light");
+
+    const QJsonObject mcp = o.value(QStringLiteral("mcp")).toObject();
+    const int mcpPort = mcp.value(QStringLiteral("port")).toInt(s.mcpPort);
+
+    s.mcpEnabled = mcp.value(QStringLiteral("enabled")).toBool(false);
+    s.mcpPort = (mcpPort >= 1 && mcpPort <= 65535) ? mcpPort : s.mcpPort;
 
     const QJsonObject src = o.value(QStringLiteral("sources")).toObject();
 

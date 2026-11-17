@@ -84,6 +84,7 @@
 #include "app/traceconfig.h"
 #include "core/registry.h"
 #include "core/timeformat.h"
+#include "core/marks.h"
 #include "core/trace.h"
 
 #include <QColor>
@@ -97,6 +98,7 @@
 #include <QWidget>
 
 class QDialog;
+class QMenu;
 class QScrollBar;
 class QTimer;
 
@@ -142,7 +144,7 @@ bool valueMatches(const SignalInfo &signal, const ValueQuery &query, qint64 valu
 bool findValueStart(const TraceReader &reader, const SignalInfo &signal, const ValueQuery &query, TimeUs from,
                     bool forward, bool inclusive, TimeUs &found);
 
-/* Отметка на оси времени. */
+/* Метка-точка в прежнем виде: момент и подпись. Сами метки лежат в MarkStore, см. WaveformView::marks(). */
 struct Bookmark {
     TimeUs time = 0;
     QString label;
@@ -329,17 +331,49 @@ public:
     /* Имя луча так, как оно написано в колонке имён (без устройства, см. описание выше). */
     QString traceDisplayName(int row) const;
 
-    /* Закладки по возрастанию времени. */
-    QVector<Bookmark> bookmarks() const { return m_bookmarks; }
+    /*
+     * Метки захвата (точки и интервалы), которые показывает график. По умолчанию у
+     * графика своё хранилище; окно программы даёт всем графикам общее - метки
+     * относятся к захвату, а не к вкладке. nullptr возвращает собственное.
+     * Собственное хранилище стирается при сбросе реестра, общее ведёт его владелец.
+     */
+    MarkStore *marks() const { return m_marks; }
+    void setMarks(MarkStore *marks);
 
-    /* Добавляет закладку; возвращает её номер в bookmarks(). */
+    /* Метка-точка в момент time на сигнале signal (путь; можно пусто). Возвращает номер метки. */
+    int addPointMark(TimeUs time, const QString &signal, const QString &text);
+
+    /* Метка-интервал между курсорами X1 и X2; 0, если оба курсора не стоят. */
+    int addIntervalMark(const QString &text);
+
+    /* Показывает метку: окно встаёт так, чтобы она была видна (интервал - целиком), слежение выключается. */
+    bool showMark(int id);
+
+    /* То же и курсоры на метку: X1 и X2 на границы интервала, у точки - один X1. */
+    bool measureMark(int id);
+
+    /* Показывает отрезок времени целиком (с полями), а при from == to - момент серединой окна. */
+    void showRange(TimeUs from, TimeUs to);
+
+    /*
+     * Меню правой кнопки по графику в точке pos: курсоры X1 и X2 сюда, метка-точка,
+     * метка-интервал между курсорами, ссылка на момент. Меню принадлежит вызвавшему.
+     * Действия названы: plotMenuX1, plotMenuX2, plotMenuPoint, plotMenuInterval,
+     * plotMenuCopy, plotMenuClearCursors.
+     */
+    QMenu *createPlotMenu(const QPoint &pos, bool snap);
+
+    /* Метки как точки в прежнем виде, по возрастанию времени: номер в списке - номер в marks()->marks(). */
+    QVector<Bookmark> bookmarks() const;
+
+    /* Добавляет метку-точку без сигнала; возвращает её номер в bookmarks(). */
     int addBookmark(TimeUs time, const QString &label);
     void removeBookmark(int index);
     void renameBookmark(int index, const QString &label);
 
     /*
-     * Окно - серединой на ближайшую закладку правее (forward) или левее середины
-     * окна, слежение выключается. false, если такой закладки нет.
+     * Окно - серединой на ближайшую метку правее (forward) или левее середины
+     * окна, слежение выключается. false, если такой метки нет. Скрытые метки пропускаются.
      */
     bool gotoBookmark(bool forward);
 
@@ -355,6 +389,9 @@ signals:
     void statusChanged(const QString &text);
     void tracesChanged();
     void bookmarksChanged();
+
+    /* Метку выбрали на графике (щелчок по флажку): список меток выделяет её у себя. */
+    void markActivated(int id);
 
     /* Изменился scaleText(): масштаб, ширина графика или вид подписей шкалы. */
     void scaleChanged(const QString &text);
@@ -518,10 +555,17 @@ private:
     /* Показать момент t: если он вне окна, окно встаёт на него серединой и слежение выключается. */
     void reveal(TimeUs t);
 
-    /* Закладки: флажки на шкале (по одному на закладку в окне, номер - в m_bookmarks). */
+    /* Метки: флажки на шкале (по одному на видимую метку в окне, index - номер в marks()->marks()). */
     struct Flag {
         int index = -1;
+        int id = 0;
         int x = 0;
+        int x2 = 0;        // правый край интервала на экране; у точки равен x
+        bool interval = false;
+        bool agent = false;
+        bool startShown = true; // начало метки в окне (иначе флажок прижат к левому краю)
+        bool endShown = true;
+        QString signal;
         QRect plate;
         QString text;
     };
@@ -529,6 +573,8 @@ private:
     QVector<Flag> bookmarkFlags() const;
     int flagAt(const QPoint &pos) const;
     void promptBookmark(TimeUs time);
+    void promptPointMark(TimeUs time, const QString &signal);
+    void promptIntervalMark();
     void showBookmarkMenu(int index, const QPoint &globalPos);
 
     void finishSelection(int x);
@@ -618,7 +664,8 @@ private:
     mutable bool m_itemsDirty = true;
     mutable bool m_shortNames = false; // имена без устройства, см. описание выше
 
-    QVector<Bookmark> m_bookmarks;
+    MarkStore *m_ownMarks;
+    MarkStore *m_marks;
     QPointer<QDialog> m_findDialog;
 
     /* Курсор X1 до нажатия по шкале: двойной щелчок ставит закладку и возвращает X1 на место. */

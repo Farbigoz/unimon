@@ -2,10 +2,12 @@
 
 #include "core/timeformat.h"
 
+#include <QClipboard>
 #include <QComboBox>
 #include <QDateTime>
 #include <QDialog>
 #include <QDragEnterEvent>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHelpEvent>
 #include <QInputDialog>
@@ -27,6 +29,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <limits>
 
 namespace um {
@@ -376,6 +379,7 @@ struct WaveformView::Colors {
     QColor selection;
     QColor bookmark;
     QColor bookmarkText;
+    QColor agentMark; // метки агента
     const QColor *palette;
 };
 
@@ -387,14 +391,14 @@ const WaveformView::Colors &WaveformView::colors() const
         QColor(0x30, 0x34, 0x3b), QColor(0xd0, 0xd3, 0xd8), QColor(0x84, 0x89, 0x92), QColor(0x5a, 0x5e, 0x66),
         QColor(0xe0, 0x6c, 0x75), {QColor(0xff, 0xd2, 0x4a), QColor(0x4a, 0xd2, 0xff)}, QColor(0x1b, 0x1d, 0x21),
         QColor(0xff, 0xff, 0xff), QColor(255, 255, 255, 70), QColor(0x4a, 0xa3, 0xf0, 60), QColor(0xd8, 0x8c, 0xff),
-        QColor(0x1b, 0x1d, 0x21), kDarkPalette,
+        QColor(0x1b, 0x1d, 0x21), QColor(0x3f, 0xd0, 0xa8), kDarkPalette,
     };
     static const Colors light = {
         QColor(0xfc, 0xfc, 0xfd), QColor(0xee, 0xf0, 0xf3), QColor(0xe1, 0xe5, 0xeb), QColor(0xcc, 0xdb, 0xf3),
         QColor(0xdc, 0xdf, 0xe4), QColor(0x1e, 0x22, 0x28), QColor(0x68, 0x6e, 0x78), QColor(0xa4, 0xa9, 0xb1),
         QColor(0xc4, 0x34, 0x3e), {QColor(0xc2, 0x86, 0x00), QColor(0x00, 0x80, 0xc0)}, QColor(0xff, 0xff, 0xff),
         QColor(0x1e, 0x22, 0x28), QColor(0, 0, 0, 70), QColor(0x1f, 0x6f, 0xc4, 45), QColor(0x93, 0x3d, 0xbf),
-        QColor(0xff, 0xff, 0xff), kLightPalette,
+        QColor(0xff, 0xff, 0xff), QColor(0x0c, 0x8a, 0x6c), kLightPalette,
     };
 
     return m_dark ? dark : light;
@@ -518,6 +522,13 @@ WaveformView::WaveformView(Registry *registry, QWidget *parent) : QWidget(parent
     setAcceptDrops(true);
     setFocusPolicy(Qt::StrongFocus);
 
+    m_ownMarks = new MarkStore(this);
+    m_marks = m_ownMarks;
+    connect(m_marks, &MarkStore::changed, this, [this] {
+        update();
+        emit bookmarksChanged();
+    });
+
     m_scroll = new QScrollBar(Qt::Vertical, this);
     m_scroll->setSingleStep(kRowHeight);
     connect(m_scroll, &QScrollBar::valueChanged, this, [this] { update(); });
@@ -587,10 +598,9 @@ void WaveformView::onAboutToReset()
     m_runs.clear();
     invalidateRows();
 
-    /* Закладки, как и курсоры, отмечают места прежнего захвата: в новом им места нет. */
-    if (!m_bookmarks.isEmpty()) {
-        m_bookmarks.clear();
-        emit bookmarksChanged();
+    /* Метки, как и курсоры, отмечают места прежнего захвата. Общее хранилище стирает его владелец. */
+    if (m_marks == m_ownMarks) {
+        m_ownMarks->clear();
     }
 
     clearCursors();
@@ -2678,21 +2688,63 @@ void WaveformView::drawCursors(QPainter &p, const QRect &plot, const QVector<Fla
         }
     }
 
-    /* Закладки: тонкая линия через весь график и флажок с подписью в верхней половине шкалы. */
+    /*
+     * Метки: тонкая линия через весь график и флажок с номером и описанием в верхней
+     * половине шкалы. У интервала - две линии, полупрозрачная полоса между ними и
+     * скоба под флажком. Метки агента - своим цветом. На луче, где метка
+     * поставлена, у её начала - треугольник.
+     */
     if (!flags.isEmpty()) {
         const QFontMetrics fm(p.font());
-        QColor line = c.bookmark;
-
-        line.setAlpha(150);
 
         for (const Flag &flag : flags) {
+            const QColor base = flag.agent ? c.agentMark : c.bookmark;
+            QColor line = base;
+            QColor band = base;
+
+            line.setAlpha(150);
+            band.setAlpha(26);
+
+            if (flag.interval) {
+                p.fillRect(QRect(QPoint(flag.x, kRuler), QPoint(flag.x2, plot.bottom())), band);
+                p.setPen(QPen(base, 2));
+                p.drawLine(flag.x, kFlagHeight + 3, flag.x2, kFlagHeight + 3);
+            }
+
             p.setPen(QPen(line, 1, Qt::DashLine));
-            p.drawLine(flag.x, flag.plate.bottom() + 1, flag.x, plot.bottom());
-            p.fillRect(flag.plate, c.bookmark);
+
+            if (flag.startShown) {
+                p.drawLine(flag.x, flag.plate.bottom() + 1, flag.x, plot.bottom());
+            }
+
+            if (flag.interval && flag.endShown) {
+                p.drawLine(flag.x2, kFlagHeight + 3, flag.x2, plot.bottom());
+            }
+
+            p.fillRect(flag.plate, base);
 
             if (!flag.text.isEmpty()) {
                 p.setPen(c.bookmarkText);
                 drawTextLine(p, fm, flag.plate.adjusted(3, 0, 0, 0), flag.text);
+            }
+
+            if (flag.startShown && !flag.signal.isEmpty()) {
+                for (int row = 0; row < m_traces.size(); row++) {
+                    if (m_traces[row].path != flag.signal || !rowVisible(row)) {
+                        continue;
+                    }
+
+                    const int top = qMax(rowTop(row), kRuler);
+                    QPolygonF pointer;
+
+                    pointer << QPointF(flag.x - 5, top) << QPointF(flag.x + 5, top) << QPointF(flag.x, top + 7);
+                    p.save();
+                    p.setRenderHint(QPainter::Antialiasing, true);
+                    p.setPen(Qt::NoPen);
+                    p.setBrush(base);
+                    p.drawPolygon(pointer);
+                    p.restore();
+                }
             }
         }
     }
@@ -2754,8 +2806,9 @@ void WaveformView::drawCursors(QPainter &p, const QRect &plot, const QVector<Fla
 QVector<WaveformView::Flag> WaveformView::bookmarkFlags() const
 {
     QVector<Flag> flags;
+    const QVector<Mark> &marks = m_marks->marks();
 
-    if (m_bookmarks.isEmpty()) {
+    if (marks.isEmpty()) {
         return flags;
     }
 
@@ -2763,39 +2816,56 @@ QVector<WaveformView::Flag> WaveformView::bookmarkFlags() const
     const TimeUs viewEnd = m_viewStart + m_viewSpan;
     const QFontMetrics fm(font());
 
-    for (int i = 0; i < m_bookmarks.size(); i++) {
-        const TimeUs t = m_bookmarks[i].time;
+    for (int i = 0; i < marks.size(); i++) {
+        const Mark &mark = marks[i];
 
-        if (t < m_viewStart || t > viewEnd) {
+        if (!mark.visible || mark.end < m_viewStart || mark.start > viewEnd) {
             continue;
         }
 
         Flag flag;
 
         flag.index = i;
-        flag.x = static_cast<int>(std::lround(timeToX(t)));
-        flag.text = m_bookmarks[i].label;
+        flag.id = mark.id;
+        flag.interval = mark.interval;
+        flag.agent = (mark.author == MarkAuthor::Agent);
+        flag.signal = mark.signal;
+        flag.startShown = (mark.start >= m_viewStart);
+        flag.endShown = (mark.end <= viewEnd);
+        flag.x = flag.startShown ? static_cast<int>(std::lround(timeToX(mark.start))) : plot.left();
+        flag.x2 = flag.endShown ? static_cast<int>(std::lround(timeToX(mark.end))) : plot.right();
+
+        /* На флажке номер метки, описание и, у интервала, длительность. */
+        flag.text = QString::number(mark.id);
+
+        if (!mark.text.isEmpty()) {
+            flag.text += QLatin1Char(' ') + mark.text;
+        }
+
+        if (mark.interval) {
+            flag.text += QStringLiteral(" · ") + formatDuration(mark.duration());
+        }
+
         flags.append(flag);
     }
 
+    /* Метки идут по времени начала, но у интервалов, начатых левее окна, флажок прижат к краю: порядок по экрану. */
+    std::stable_sort(flags.begin(), flags.end(), [](const Flag &a, const Flag &b) { return a.x < b.x; });
+
     /*
-     * Флажок не шире промежутка до следующего: подписи соседних закладок не
-     * ложатся друг на друга, длинная укорачивается. Без подписи - узкий флажок.
+     * Флажок не шире промежутка до следующего: подписи соседних меток не ложатся
+     * друг на друга, длинная укорачивается (номер остаётся, пока есть место).
      */
     for (int k = 0; k < flags.size(); k++) {
         Flag &flag = flags[k];
         const int room = ((k + 1 < flags.size()) ? flags[k + 1].x : plot.right() + 1) - flag.x - 2;
+        const int available = qMin(kFlagMaxWidth, room) - 6;
         int width = 8;
 
-        if (!flag.text.isEmpty()) {
-            const int available = qMin(kFlagMaxWidth, room) - 6;
-
-            flag.text = (available >= fm.horizontalAdvance(QStringLiteral("…")) * 2)
-                            ? fm.elidedText(flag.text, Qt::ElideRight, available)
-                            : QString();
-            width = flag.text.isEmpty() ? 8 : fm.horizontalAdvance(flag.text) + 6;
-        }
-
+        flag.text = (available >= fm.horizontalAdvance(QStringLiteral("…")) * 2)
+                        ? fm.elidedText(flag.text, Qt::ElideRight, available)
+                        : QString();
+        width = flag.text.isEmpty() ? 8 : fm.horizontalAdvance(flag.text) + 6;
         flag.plate = QRect(flag.x, 1, qMax(3, qMin(width, room)), kFlagHeight);
     }
 
@@ -3052,8 +3122,18 @@ void WaveformView::mousePressEvent(QMouseEvent *event)
 
     /* Шкала времени: левая кнопка ставит X1, правая X2, и курсор можно вести, не отпуская. */
     if (pos.y() < kRuler) {
-        /* Правая кнопка по флажку закладки - меню закладки, а не курсор. */
+        /* Правая кнопка по флажку метки - меню метки, а не курсор. */
         const int flag = (event->button() == Qt::RightButton) ? flagAt(pos) : -1;
+
+        /* Левая кнопка по самому флажку выбирает метку в списке меток; курсор при этом ставится как обычно. */
+        if (event->button() == Qt::LeftButton) {
+            for (const Flag &f : bookmarkFlags()) {
+                if (f.plate.contains(pos)) {
+                    emit markActivated(f.id);
+                    break;
+                }
+            }
+        }
 
         if (flag >= 0) {
             cancelDrags();
@@ -3109,9 +3189,21 @@ void WaveformView::mousePressEvent(QMouseEvent *event)
         m_dragMoved = false;
         m_dragStartX = pos.x();
         m_dragStartView = m_viewStart;
-    } else if (event->button() == Qt::RightButton) {
+    } else if (event->button() == Qt::MiddleButton) {
+        /* Средняя кнопка ставит курсоры по очереди: X1, X2, снова X1. */
         placeCursor(m_nextCursor, pos.x(), snap);
         m_nextCursor ^= 1;
+    } else if (event->button() == Qt::RightButton && pos.x() <= plotRect().right()) {
+        cancelDrags();
+
+        QMenu *menu = createPlotMenu(pos, snap);
+
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        menu->exec(event->globalPosition().toPoint());
+#else
+        menu->exec(event->globalPos());
+#endif
+        delete menu;
     }
 }
 
@@ -3611,7 +3703,22 @@ void WaveformView::keyPressEvent(QKeyEvent *event)
         return;
     }
 
-    /* B - закладка в X1, без X1 - под указателем, а без указателя над графиком - на середине окна. */
+    /* 1 и 2 ставят X1 и X2 под указателем (липнут к сменам значений, с Alt - не липнут). */
+    if ((event->key() == Qt::Key_1 || event->key() == Qt::Key_2) && !ctrl && m_hover) {
+        const int index = (event->key() == Qt::Key_1) ? 0 : 1;
+
+        placeCursor(index, m_hoverX, !alt);
+        m_nextCursor = index ^ 1;
+        return;
+    }
+
+    /* I - метка-интервал между X1 и X2. */
+    if (event->key() == Qt::Key_I && !ctrl && !alt) {
+        promptIntervalMark();
+        return;
+    }
+
+    /* B - метка-точка в X1, без X1 - под указателем, а без указателя над графиком - на середине окна. */
     if (event->key() == Qt::Key_B && !ctrl && !alt) {
         const TimeUs at = m_cursorSet[0] ? m_cursor[0] : (m_hover ? m_hoverTime : m_viewStart + m_viewSpan / 2);
 
@@ -3679,11 +3786,24 @@ bool WaveformView::event(QEvent *event)
         const int flag = flagAt(pos);
 
         if (flag >= 0) {
-            const Bookmark &b = m_bookmarks[flag];
-            const QString time = statusTime(b.time, usPerPixel() >= 1000 ? 1000 : 1);
+            const Mark &mark = m_marks->marks()[flag];
 
-            text = b.label.isEmpty() ? QStringLiteral("Закладка: %1").arg(time)
-                                     : QStringLiteral("%1\n%2").arg(b.label, time);
+            text = QStringLiteral("Метка %1%2").arg(mark.id).arg(
+                mark.author == MarkAuthor::Agent ? QStringLiteral(" (агент)") : QString());
+
+            if (!mark.text.isEmpty()) {
+                text += QLatin1Char('\n') + mark.text;
+            }
+
+            text += QLatin1Char('\n') + statusTime(mark.start, 1);
+
+            if (mark.interval) {
+                text += QStringLiteral(" – %1 (%2)").arg(statusTime(mark.end, 1), formatDuration(mark.duration()));
+            }
+
+            if (!mark.signal.isEmpty()) {
+                text += QLatin1Char('\n') + mark.signal;
+            }
         }
     }
 
@@ -4225,54 +4345,117 @@ bool WaveformView::findValue(const int row, const ValueQuery &query, const bool 
     return true;
 }
 
-int WaveformView::addBookmark(const TimeUs time, const QString &label)
+void WaveformView::setMarks(MarkStore *marks)
 {
-    Bookmark bookmark;
+    MarkStore *next = marks ? marks : m_ownMarks;
 
-    bookmark.time = time;
-    bookmark.label = label;
+    if (next == m_marks) {
+        return;
+    }
 
-    /* По времени: новая встаёт после закладок в тот же момент. */
-    const auto it = std::upper_bound(m_bookmarks.begin(), m_bookmarks.end(), time,
-                                     [](const TimeUs t, const Bookmark &b) { return t < b.time; });
-    const int index = static_cast<int>(it - m_bookmarks.begin());
-
-    m_bookmarks.insert(index, bookmark);
+    disconnect(m_marks, nullptr, this, nullptr);
+    m_marks = next;
+    connect(m_marks, &MarkStore::changed, this, [this] {
+        update();
+        emit bookmarksChanged();
+    });
     update();
     emit bookmarksChanged();
+}
 
-    return index;
+QVector<Bookmark> WaveformView::bookmarks() const
+{
+    QVector<Bookmark> result;
+
+    for (const Mark &mark : m_marks->marks()) {
+        Bookmark bookmark;
+
+        bookmark.time = mark.start;
+        bookmark.label = mark.text;
+        result.append(bookmark);
+    }
+
+    return result;
+}
+
+int WaveformView::addPointMark(const TimeUs time, const QString &signal, const QString &text)
+{
+    Mark mark;
+
+    mark.start = time;
+    mark.end = time;
+    mark.signal = signal;
+    mark.text = text;
+
+    return m_marks->add(mark);
+}
+
+int WaveformView::addIntervalMark(const QString &text)
+{
+    if (!m_cursorSet[0] || !m_cursorSet[1]) {
+        return 0;
+    }
+
+    Mark mark;
+
+    mark.interval = true;
+    mark.start = qMin(m_cursor[0], m_cursor[1]);
+    mark.end = qMax(m_cursor[0], m_cursor[1]);
+    mark.text = text;
+
+    /* Сигнал интервала - выбранный луч: обычно это тот, на котором интервал мерили. */
+    if (m_selected >= 0 && m_selected < m_traces.size()) {
+        mark.signal = m_traces[m_selected].path;
+    }
+
+    return m_marks->add(mark);
+}
+
+int WaveformView::addBookmark(const TimeUs time, const QString &label)
+{
+    const int id = addPointMark(time, QString(), label);
+    const QVector<Mark> &marks = m_marks->marks();
+
+    for (int i = 0; i < marks.size(); i++) {
+        if (marks[i].id == id) {
+            return i;
+        }
+    }
+
+    return -1;
 }
 
 void WaveformView::removeBookmark(const int index)
 {
-    if (index < 0 || index >= m_bookmarks.size()) {
-        return;
+    if (index >= 0 && index < m_marks->marks().size()) {
+        m_marks->remove(m_marks->marks()[index].id);
     }
-
-    m_bookmarks.remove(index);
-    update();
-    emit bookmarksChanged();
 }
 
 void WaveformView::renameBookmark(const int index, const QString &label)
 {
-    if (index < 0 || index >= m_bookmarks.size() || m_bookmarks[index].label == label) {
+    if (index < 0 || index >= m_marks->marks().size()) {
         return;
     }
 
-    m_bookmarks[index].label = label;
-    update();
-    emit bookmarksChanged();
+    Mark mark = m_marks->marks()[index];
+
+    mark.text = label;
+    m_marks->update(mark);
 }
 
 bool WaveformView::gotoBookmark(const bool forward)
 {
+    const QVector<Mark> &marks = m_marks->marks();
     const TimeUs centre = m_viewStart + m_viewSpan / 2;
     int target = -1;
 
-    for (int i = 0; i < m_bookmarks.size(); i++) {
-        const TimeUs t = m_bookmarks[i].time;
+    for (int i = 0; i < marks.size(); i++) {
+        const TimeUs t = marks[i].start;
+
+        if (!marks[i].visible) {
+            continue;
+        }
 
         if (forward && t > centre) {
             target = i;
@@ -4285,14 +4468,13 @@ bool WaveformView::gotoBookmark(const bool forward)
     }
 
     if (target < 0) {
-        setHint(m_bookmarks.isEmpty() ? QStringLiteral("Закладок нет: B ставит закладку")
-                                      : (forward ? QStringLiteral("Правее закладок нет")
-                                                 : QStringLiteral("Левее закладок нет")));
+        setHint(marks.isEmpty() ? QStringLiteral("Меток нет: B ставит метку")
+                                : (forward ? QStringLiteral("Правее меток нет") : QStringLiteral("Левее меток нет")));
         return false;
     }
 
     m_hint.clear();
-    setView(m_bookmarks[target].time - m_viewSpan / 2, m_viewSpan);
+    setView(marks[target].start - m_viewSpan / 2, m_viewSpan);
 
     if (m_hover) {
         m_hoverTime = xToTime(m_hoverX);
@@ -4303,33 +4485,197 @@ bool WaveformView::gotoBookmark(const bool forward)
     return true;
 }
 
+void WaveformView::showRange(const TimeUs from, const TimeUs to)
+{
+    const TimeUs start = qMin(from, to);
+    const TimeUs length = qMax(from, to) - start;
+
+    setFollow(false);
+
+    if (length * 10 > m_viewSpan * 8) {
+        /* Отрезок не помещается в окно с запасом: окно растягивается под него, с полями по десятой части. */
+        setView(start - length / 10, length + length / 5);
+    } else if (start < m_viewStart || start + length > m_viewStart + m_viewSpan) {
+        setView(start + length / 2 - m_viewSpan / 2, m_viewSpan);
+    }
+
+    if (m_hover) {
+        m_hoverTime = xToTime(m_hoverX);
+    }
+
+    updateStatus();
+    update();
+}
+
+bool WaveformView::showMark(const int id)
+{
+    const Mark *mark = m_marks->find(id);
+
+    if (!mark) {
+        return false;
+    }
+
+    showRange(mark->start, mark->end);
+
+    return true;
+}
+
+bool WaveformView::measureMark(const int id)
+{
+    const Mark *mark = m_marks->find(id);
+
+    if (!mark) {
+        return false;
+    }
+
+    m_cursor[0] = mark->start;
+    m_cursorSet[0] = true;
+    m_cursorSet[1] = mark->interval;
+
+    if (mark->interval) {
+        m_cursor[1] = mark->end;
+    }
+
+    m_nextCursor = 0;
+    showRange(mark->start, mark->end);
+
+    return true;
+}
+
 void WaveformView::promptBookmark(const TimeUs time)
 {
+    promptPointMark(time, QString());
+}
+
+void WaveformView::promptPointMark(const TimeUs time, const QString &signal)
+{
     bool ok = false;
-    const QString label = QInputDialog::getText(this, QStringLiteral("Закладка"),
-                                                QStringLiteral("Подпись закладки (можно оставить пустой):"),
-                                                QLineEdit::Normal, QString(), &ok);
+    const QString text = QInputDialog::getText(this, QStringLiteral("Метка"),
+                                               QStringLiteral("Описание метки (можно оставить пустым):"),
+                                               QLineEdit::Normal, QString(), &ok);
 
     if (ok) {
-        addBookmark(time, label.trimmed());
+        addPointMark(time, signal, text.trimmed());
     }
+}
+
+void WaveformView::promptIntervalMark()
+{
+    if (!m_cursorSet[0] || !m_cursorSet[1]) {
+        setHint(QStringLiteral("Интервал ставится между курсорами: сначала поставьте X1 и X2"));
+        return;
+    }
+
+    bool ok = false;
+    const QString text = QInputDialog::getText(this, QStringLiteral("Метка-интервал"),
+                                               QStringLiteral("Описание интервала X1–X2 (можно оставить пустым):"),
+                                               QLineEdit::Normal, QString(), &ok);
+
+    if (ok) {
+        addIntervalMark(text.trimmed());
+    }
+}
+
+QMenu *WaveformView::createPlotMenu(const QPoint &pos, const bool snap)
+{
+    auto *menu = new QMenu(this);
+    const int x = pos.x();
+    const int row = rowAt(pos.y());
+    const TimeUs raw = xToTime(x);
+    const TimeUs time = snap ? snapToEdge(raw) : raw;
+    const QString signal = (row >= 0) ? m_traces[row].path : QString();
+    const bool both = m_cursorSet[0] && m_cursorSet[1];
+
+    const auto add = [&](const QString &text, const char *name, const std::function<void()> &slot) {
+        QAction *action = menu->addAction(text);
+
+        action->setObjectName(QLatin1String(name));
+        connect(action, &QAction::triggered, this, slot);
+
+        return action;
+    };
+
+    add(QStringLiteral("X1 сюда\t1"), "plotMenuX1", [this, x, snap] {
+        placeCursor(0, x, snap);
+        m_nextCursor = 1;
+    });
+    add(QStringLiteral("X2 сюда\t2"), "plotMenuX2", [this, x, snap] {
+        placeCursor(1, x, snap);
+        m_nextCursor = 0;
+    });
+    menu->addSeparator();
+    add(QStringLiteral("Метка здесь…\tB"), "plotMenuPoint", [this, time, signal] { promptPointMark(time, signal); });
+    add(QStringLiteral("Метка на интервал X1–X2…\tI"), "plotMenuInterval", [this] { promptIntervalMark(); })
+        ->setEnabled(both);
+    menu->addSeparator();
+    add(QStringLiteral("Скопировать ссылку на момент"), "plotMenuCopy",
+        [time, signal] { QGuiApplication::clipboard()->setText(momentReference(time, signal)); });
+    menu->addSeparator();
+    add(QStringLiteral("Убрать курсоры"), "plotMenuClearCursors", [this] { clearCursors(); })
+        ->setEnabled(m_cursorSet[0] || m_cursorSet[1]);
+
+    return menu;
 }
 
 void WaveformView::showBookmarkMenu(const int index, const QPoint &globalPos)
 {
+    if (index < 0 || index >= m_marks->marks().size()) {
+        return;
+    }
+
+    const Mark mark = m_marks->marks()[index];
+    const int id = mark.id;
     QMenu menu(this);
 
-    menu.addAction(QStringLiteral("Переименовать…"), this, [this, index] {
-        bool ok = false;
-        const QString label = QInputDialog::getText(this, QStringLiteral("Закладка"),
-                                                    QStringLiteral("Подпись закладки (можно оставить пустой):"),
-                                                    QLineEdit::Normal, m_bookmarks[index].label, &ok);
+    emit markActivated(id);
 
-        if (ok) {
-            renameBookmark(index, label.trimmed());
+    menu.addAction(QStringLiteral("Изменить описание…"), this, [this, id] {
+        const Mark *current = m_marks->find(id);
+
+        if (!current) {
+            return;
+        }
+
+        bool ok = false;
+        const QString text = QInputDialog::getText(this, QStringLiteral("Метка %1").arg(id),
+                                                   QStringLiteral("Описание метки (можно оставить пустым):"),
+                                                   QLineEdit::Normal, current->text, &ok);
+
+        /* Пока диалог был открыт, метку могли изменить или убрать: берём её заново. */
+        if (const Mark *now = ok ? m_marks->find(id) : nullptr) {
+            Mark updated = *now;
+
+            updated.text = text.trimmed();
+            m_marks->update(updated);
         }
     });
-    menu.addAction(QStringLiteral("Удалить"), this, [this, index] { removeBookmark(index); });
+    menu.addAction(mark.interval ? QStringLiteral("Поставить X1–X2 на границы") : QStringLiteral("Поставить X1 на метку"),
+                   this, [this, id] { measureMark(id); });
+    menu.addAction(QStringLiteral("Задать границы по X1–X2"), this, [this, id] {
+        if (const Mark *now = m_marks->find(id)) {
+            Mark updated = *now;
+
+            updated.interval = true;
+            updated.start = qMin(m_cursor[0], m_cursor[1]);
+            updated.end = qMax(m_cursor[0], m_cursor[1]);
+            m_marks->update(updated);
+        }
+    })->setEnabled(m_cursorSet[0] && m_cursorSet[1]);
+    menu.addAction(QStringLiteral("Скопировать ссылку"), this, [this, id] {
+        if (const Mark *now = m_marks->find(id)) {
+            QGuiApplication::clipboard()->setText(markReference(*now));
+        }
+    });
+    menu.addSeparator();
+    menu.addAction(QStringLiteral("Скрыть"), this, [this, id] {
+        if (const Mark *now = m_marks->find(id)) {
+            Mark updated = *now;
+
+            updated.visible = false;
+            m_marks->update(updated);
+        }
+    });
+    menu.addAction(QStringLiteral("Удалить"), this, [this, id] { m_marks->remove(id); });
     menu.exec(globalPos);
 }
 
@@ -4366,11 +4712,12 @@ QString WaveformView::helpText()
         "  колесо - масштаб вокруг указателя;\n"
         "  левая кнопка с протяжкой - сдвиг окна (выключает слежение);\n"
         "  Shift + левая кнопка с протяжкой - выделить участок и показать его во всё окно;\n"
-        "  правая кнопка - курсоры X1 и X2 по очереди (липнут к сменам значений, Alt - не липнут);\n"
+        "  правая кнопка - меню: X1 сюда, X2 сюда, метка здесь, метка на интервал X1–X2, ссылка на момент;\n"
+        "  средняя кнопка - курсоры X1 и X2 по очереди (липнут к сменам значений, Alt - не липнут);\n"
         "  левая кнопка у линии курсора - перетащить курсор.\n"
         "Шкала времени сверху:\n"
         "  левая кнопка - X1, правая - X2 (можно вести, не отпуская);\n"
-        "  двойной щелчок - закладка; правая кнопка по флажку - переименовать или удалить.\n"
+        "  двойной щелчок - метка; правая кнопка по флажку метки - описание, курсоры на метку, ссылка, удалить.\n"
         "Колонка имён:\n"
         "  щелчок - выбрать луч, протяжка по вертикали - переставить;\n"
         "  Ctrl + щелчок - добавить луч к выбранным или убрать, Shift + щелчок - выбрать подряд, Ctrl+A - все;\n"
@@ -4385,8 +4732,9 @@ QString WaveformView::helpText()
         "Клавиши (фокус на графике):\n"
         "  → / ← - X1 на следующую / предыдущую смену значения выбранного луча;\n"
         "  Shift + → / ← - то же для X2;\n"
-        "  Ctrl + → / ← - к следующей / предыдущей закладке;\n"
-        "  B - закладка в X1 (без X1 - под указателем);\n"
+        "  1 и 2 - курсоры X1 и X2 под указателем;\n"
+        "  Ctrl + → / ← - к следующей / предыдущей метке;\n"
+        "  B - метка-точка в X1 (без X1 - под указателем); I - метка-интервал между X1 и X2;\n"
         "  Delete - убрать выбранный луч; Esc - отменить перетаскивание или выделение.\n"
         "Когда стоят оба курсора, справа от имени луча - значения в X1 и X2,\n"
         "разность (у чисел) и число смен значения между курсорами.");

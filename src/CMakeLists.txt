@@ -30,6 +30,10 @@ add_library(unimon_core STATIC
     core/trace.h
     core/timeformat.cpp
     core/timeformat.h
+    core/marks.cpp
+    core/marks.h
+    core/query.cpp
+    core/query.h
 )
 target_include_directories(unimon_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(unimon_core PUBLIC ${UNIMON_QT}::Core unimon_proto)
@@ -47,6 +51,8 @@ add_library(unimon_io STATIC
     io/adapterwatcher.h
     io/recorder.cpp
     io/recorder.h
+    io/mcpserver.cpp
+    io/mcpserver.h
 )
 target_include_directories(unimon_io PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(unimon_io PUBLIC ${UNIMON_QT}::Core ${UNIMON_QT}::Network unimon_core)
@@ -63,6 +69,8 @@ add_library(unimon_ui STATIC
     app/icons.h
     app/mainwindow.cpp
     app/mainwindow.h
+    app/markspanel.cpp
+    app/markspanel.h
     app/plottab.cpp
     app/plottab.h
     app/waveformview.cpp

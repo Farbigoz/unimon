@@ -104,8 +104,9 @@ bool operator==(const SourceChoice &a, const SourceChoice &b);
  *           "workspacePath": "...", "recent": ["..."], "captureDir": "...",
  *           "workspaceDir": "...",
  *           "theme": "dark",                                  // "dark" | "light"
- *           "sources": { "udp": true, "port": 12345, "adapters": ["id"] } }
- * Ключи theme и sources необязательны: в старых файлах их нет.
+ *           "sources": { "udp": true, "port": 12345, "adapters": ["id"] },
+ *           "mcp": { "enabled": false, "port": 8765 } }
+ * Ключи theme, sources и mcp необязательны: в старых файлах их нет.
  */
 struct Session {
     Workspace workspace;
@@ -115,6 +116,8 @@ struct Session {
     QString workspaceDir;
     bool darkTheme = true;         // по умолчанию тёмная: график тёмный, окно получается цельным
     SourceChoice sources;
+    bool mcpEnabled = false;       // сервер MCP для агента был включён
+    int mcpPort = 8765;            // порт сервера MCP на 127.0.0.1
 
     /* Ставит path первым в недавних, убирает повтор, обрезает список до kMaxRecent. */
     void touchRecent(const QString &path);

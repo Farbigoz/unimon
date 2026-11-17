@@ -19,3 +19,9 @@ if(WIN32)
 endif()
 set_target_properties(capture_bench PROPERTIES AUTOMOC OFF)
 unimon_setup_target(capture_bench)
+
+# Сервер MCP без окна: тот же доступ агента к захвату, но для файла и без unimon.
+add_executable(unimon_mcp unimon_mcp.cpp)
+target_link_libraries(unimon_mcp PRIVATE unimon_ui)
+set_target_properties(unimon_mcp PROPERTIES AUTOMOC OFF)
+unimon_setup_target(unimon_mcp)

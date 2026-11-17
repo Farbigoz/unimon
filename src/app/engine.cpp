@@ -119,6 +119,8 @@ Engine::Engine(QObject *parent)
       m_recorder(new Recorder),
       m_tempPath(makeTempPath())
 {
+    connect(&m_marks, &MarkStore::changed, this, &Engine::onMarksChanged);
+
     registerDatagramTypes();
     removeStaleTempFiles();
 
@@ -219,6 +221,8 @@ void Engine::beginCapture(const TimeUs originMono)
     m_capturePath.clear();
     m_recordError.clear();
     m_captureNote.clear();
+    m_marksPath.clear();
+    m_marks.clear();
     m_acceptLive = true;
     m_state = CaptureState::Running;
 
@@ -345,6 +349,8 @@ void Engine::clearCapture()
     m_capturePath.clear();
     m_recordError.clear();
     m_captureNote.clear();
+    m_marksPath.clear();
+    m_marks.clear();
     m_state = CaptureState::Empty;
     QFile::remove(m_tempPath);
 
@@ -399,9 +405,53 @@ bool Engine::openCapture(const QString &path, QString *error)
                         : QString();
     m_state = CaptureState::File;
 
+    /* Метки открытого захвата - из файла рядом с ним; дальше они туда же и пишутся. */
+    m_marksPath.clear();
+    m_marks.clear();
+    m_marksPath = MarkStore::markFileFor(path);
+
+    if (QFileInfo::exists(m_marksPath)) {
+        QString marksError;
+
+        m_marksQuiet = true;
+
+        if (!m_marks.load(m_marksPath, &marksError)) {
+            /* Испорченный файл меток не трогаем и поверх него не пишем. */
+            m_marksPath.clear();
+            m_captureNote += (m_captureNote.isEmpty() ? QString() : QStringLiteral("; "))
+                             + QStringLiteral("метки не прочитаны: %1").arg(marksError);
+        }
+
+        m_marksQuiet = false;
+    }
+
     emit captureChanged();
 
     return true;
+}
+
+void Engine::onMarksChanged()
+{
+    if (m_marksQuiet || m_marksPath.isEmpty()) {
+        return;
+    }
+
+    QString error;
+
+    if (!writeMarks(m_marksPath, &error)) {
+        m_captureNote = QStringLiteral("метки не сохранены: %1").arg(error);
+        emit captureChanged();
+    }
+}
+
+bool Engine::writeMarks(const QString &path, QString *error)
+{
+    if (m_marks.isEmpty()) {
+        QFile::remove(path);
+        return true;
+    }
+
+    return m_marks.save(path, error);
 }
 
 bool Engine::saveCapture(const QString &path, QString *error)
@@ -421,6 +471,8 @@ bool Engine::saveCapture(const QString &path, QString *error)
             return true;
         }
 
+        const QString marksPath = MarkStore::markFileFor(path);
+
         /*
          * Идущий захват продолжает писаться, пока его копируют: в потоке записи
          * узнаём только, сколько уже записано целыми записями, а копируем здесь,
@@ -433,6 +485,18 @@ bool Engine::saveCapture(const QString &path, QString *error)
         }
 
         ok = copyFile(source, path, limit, text);
+
+        /* Метки едут вместе с захватом. Остановленный захват дальше ведёт их в файле рядом с сохранённым. */
+        if (ok) {
+            QString marksError;
+
+            if (!writeMarks(marksPath, &marksError)) {
+                ok = false;
+                text = QStringLiteral("захват сохранён, но метки записать не удалось: %1").arg(marksError);
+            } else if (m_state == CaptureState::Stopped) {
+                m_marksPath = marksPath;
+            }
+        }
 
         if (ok && m_state == CaptureState::Stopped) {
             m_saved = true;

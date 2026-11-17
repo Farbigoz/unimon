@@ -1,5 +1,9 @@
 #include "app/mainwindow.h"
 
+#include "app/markspanel.h"
+#include "core/query.h"
+#include "io/mcpserver.h"
+
 #include "app/engine.h"
 #include "app/icons.h"
 #include "app/plottab.h"
@@ -193,12 +197,52 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     signalsDock->setWidget(signalsPanel);
     addDockWidget(Qt::LeftDockWidgetArea, signalsDock);
 
+    /* Метки - закладкой рядом с сигналами: обе панели высокие, а смотрят в них по очереди. */
+    auto *marksDock = new QDockWidget(QStringLiteral("Метки"), this);
+
+    m_marksPanel = new MarksPanel(m_engine->marks());
+    marksDock->setObjectName(QStringLiteral("marksDock"));
+    marksDock->setWidget(m_marksPanel);
+    addDockWidget(Qt::LeftDockWidgetArea, marksDock);
+    tabifyDockWidget(signalsDock, marksDock);
+    signalsDock->raise();
+
+    connect(m_marksPanel, &MarksPanel::goToRequested, this, [this](const int id) {
+        if (PlotTab *tab = currentPlot()) {
+            tab->view()->showMark(id);
+        }
+    });
+    connect(m_marksPanel, &MarksPanel::measureRequested, this, [this](const int id) {
+        if (PlotTab *tab = currentPlot()) {
+            tab->view()->measureMark(id);
+        }
+    });
+
+    /* Запросы агента к захвату; сам сервер включается из меню "Агент". */
+    m_query = new CaptureQuery(m_engine->registry(), m_engine->marks(), this);
+    m_mcp = new McpServer(m_query, this);
+
+    connect(m_query, &CaptureQuery::showRequested, this, [this](const TimeUs from, const TimeUs to) {
+        if (PlotTab *tab = currentPlot()) {
+            tab->view()->showRange(from, to);
+        }
+    });
+    connect(m_mcp, &McpServer::requestHandled, this, [this](const QString &tool) {
+        if (!tool.isEmpty()) {
+            m_agentRequests++;
+            updateAgentState();
+        }
+    });
+
     resizeDocks({signalsDock}, {560}, Qt::Horizontal);
     resizeDocks({sourcesDock, signalsDock}, {330, 570}, Qt::Vertical);
 
     m_capture = new QLabel;
     m_totals = new QLabel;
     statusBar()->addWidget(m_capture);
+    m_agent = new QLabel;
+    m_agent->setObjectName(QStringLiteral("agentState"));
+    statusBar()->addPermanentWidget(m_agent);
     statusBar()->addPermanentWidget(m_totals);
 
     createMenus(sources);
@@ -209,6 +253,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     view->addSeparator();
     view->addAction(sourcesDock->toggleViewAction());
     view->addAction(signalsDock->toggleViewAction());
+    view->addAction(marksDock->toggleViewAction());
     view->addSeparator();
 
     /* Две взаимоисключающие галочки: тема всегда одна из двух. */
@@ -227,6 +272,50 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
 
     connect(m_themeLight, &QAction::triggered, this, [this] { setDarkTheme(false); });
     connect(m_themeDark, &QAction::triggered, this, [this] { setDarkTheme(true); });
+
+    QMenu *agent = menuBar()->addMenu(QStringLiteral("Агент"));
+
+    m_mcpAction = agent->addAction(QStringLiteral("Сервер MCP для агента"));
+    m_mcpAction->setObjectName(QStringLiteral("mcpAction"));
+    m_mcpAction->setCheckable(true);
+    m_mcpAction->setToolTip(QStringLiteral(
+        "Через сервер агент читает открытый захват (все сигналы, не только выведенные на график)\n"
+        "и ставит свои метки. Сервер слушает только этот компьютер (127.0.0.1)."));
+    agent->setToolTipsVisible(true);
+    connect(m_mcpAction, &QAction::triggered, this, &MainWindow::setMcpEnabled);
+
+    QAction *mcpPort = agent->addAction(QStringLiteral("Порт сервера…"));
+
+    connect(mcpPort, &QAction::triggered, this, [this] {
+        bool ok = false;
+        const int port = QInputDialog::getInt(this, QStringLiteral("Сервер MCP"), QStringLiteral("Порт на 127.0.0.1:"),
+                                              m_session.mcpPort, 1, 65535, 1, &ok);
+
+        if (ok && port != m_session.mcpPort) {
+            const bool on = m_mcp->isListening();
+
+            m_session.mcpPort = port;
+
+            if (on) {
+                setMcpEnabled(false);
+                setMcpEnabled(true);
+            }
+        }
+    });
+
+    agent->addSeparator();
+
+    QAction *copyCommand = agent->addAction(QStringLiteral("Скопировать команду подключения Claude Code"));
+    QAction *copyUrl = agent->addAction(QStringLiteral("Скопировать адрес сервера"));
+
+    copyCommand->setObjectName(QStringLiteral("mcpCopyCommand"));
+    connect(copyCommand, &QAction::triggered, this, [this] {
+        QGuiApplication::clipboard()->setText(
+            QStringLiteral("claude mcp add --transport http unimon %1").arg(mcpUrl()));
+        statusBar()->showMessage(QStringLiteral("Команда скопирована: выполните её в каталоге проекта, где работает агент"),
+                                 kMessageMs);
+    });
+    connect(copyUrl, &QAction::triggered, this, [this] { QGuiApplication::clipboard()->setText(mcpUrl()); });
 
     QMenu *help = menuBar()->addMenu(QStringLiteral("Справка"));
     QAction *shortcuts = help->addAction(QStringLiteral("Управление и клавиши"));
@@ -311,6 +400,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     connect(m_engine, &Engine::captureChanged, this, [this] {
         updateTitle();
         updateCaptureActions();
+        updateAgentState();
         refresh();
     });
 
@@ -325,6 +415,13 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     /* Тема - до вкладок: они берут её при создании. Выбор источников только отмечается, приём не начинается. */
     setDarkTheme(m_session.darkTheme);
     m_sources->setChoice(m_session.sources);
+
+    /* Сервер для агента - не приём с устройств: если он был включён, включается и после запуска. */
+    if (m_session.mcpEnabled) {
+        setMcpEnabled(true);
+    }
+
+    updateAgentState();
     applyWorkspace(m_session.workspace);
     rebuildRecentMenu();
     updateTitle();
@@ -396,6 +493,56 @@ void MainWindow::createMenus(SourcesPanel *sources)
     bar->addAction(clear);
     bar->addSeparator();
     bar->addAction(m_newPlot);
+}
+
+QString MainWindow::mcpUrl() const
+{
+    return QStringLiteral("http://127.0.0.1:%1/mcp").arg(m_mcp->isListening() ? m_mcp->port() : m_session.mcpPort);
+}
+
+void MainWindow::setMcpEnabled(const bool on)
+{
+    if (on && !m_mcp->isListening()) {
+        QString error;
+
+        if (!m_mcp->listen(static_cast<quint16>(m_session.mcpPort), &error)) {
+            QMessageBox::warning(this, QStringLiteral("Сервер MCP"),
+                                 QStringLiteral("Не удалось открыть порт %1: %2").arg(m_session.mcpPort).arg(error));
+        }
+    } else if (!on) {
+        m_mcp->close();
+    }
+
+    m_session.mcpEnabled = m_mcp->isListening();
+    m_mcpAction->setChecked(m_mcp->isListening());
+    updateAgentState();
+}
+
+void MainWindow::updateAgentState()
+{
+    /* Агент работает только с остановленным или открытым из файла захватом. */
+    switch (m_engine->captureState()) {
+    case Engine::CaptureState::Running:
+        m_query->setBlocked(QStringLiteral(
+            "The capture is still running. Ask the user to stop it (Stop button in unimon), then retry."));
+        break;
+    case Engine::CaptureState::Empty:
+        m_query->setBlocked(QStringLiteral(
+            "No capture is open in unimon. Ask the user to open a capture file or to record and stop a capture."));
+        break;
+    case Engine::CaptureState::Stopped:
+    case Engine::CaptureState::File:
+        m_query->setBlocked(QString());
+        break;
+    }
+
+    if (!m_mcp->isListening()) {
+        m_agent->clear();
+        return;
+    }
+
+    m_agent->setText(QStringLiteral("MCP: порт %1 · запросов агента: %2").arg(m_mcp->port()).arg(m_agentRequests));
+    m_agent->setToolTip(QStringLiteral("Сервер для агента включён: %1").arg(mcpUrl()));
 }
 
 QString MainWindow::shortcutsHtml() const
@@ -523,6 +670,10 @@ PlotTab *MainWindow::createTab(const QString &name)
     auto *tab = new PlotTab(m_engine->registry());
 
     tab->view()->setDarkTheme(m_session.darkTheme);
+
+    /* Метки относятся к захвату: у всех графиков они общие. Метка, выбранная на графике, выделяется в списке. */
+    tab->view()->setMarks(m_engine->marks());
+    connect(tab->view(), &WaveformView::markActivated, m_marksPanel, &MarksPanel::selectMark);
 
     connect(tab->view(), &WaveformView::tracesChanged, this, [this, tab] {
         if (tab == currentPlot()) {

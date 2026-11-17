@@ -13,6 +13,7 @@
  */
 
 #include "core/ingest.h"
+#include "core/marks.h"
 #include "core/registry.h"
 
 #include <QLockFile>
@@ -44,6 +45,18 @@ public:
     ~Engine() override;
 
     Registry *registry() { return &m_registry; }
+
+    /*
+     * Метки захвата и его описание. Относятся к захвату: новый захват и очистка их
+     * стирают. У захвата из файла они читаются из файла меток рядом с ним
+     * (MarkStore::markFileFor) и пишутся туда же при каждом изменении; у принятого
+     * захвата - живут в памяти, пока его не сохранят, а после сохранения ведутся в
+     * файле рядом с сохранённым.
+     */
+    MarkStore *marks() { return &m_marks; }
+
+    /* Файл, в который сейчас пишутся метки; пусто - метки только в памяти. */
+    QString marksFile() const { return m_marksPath; }
     const Ingest *ingest() const { return &m_ingest; }
 
     /*
@@ -117,8 +130,16 @@ private:
     void onAdapterState(const QString &id, bool open, const QString &error);
     void onRecorderState(bool recording, const QString &path, const QString &error);
 
+    void onMarksChanged();
+
+    /* Пишет метки в файл path; пустое хранилище файл убирает, чтобы не оставлять чужих меток. */
+    bool writeMarks(const QString &path, QString *error);
+
     Registry m_registry;
     Ingest m_ingest;
+    MarkStore m_marks;
+    QString m_marksPath;
+    bool m_marksQuiet = false; // идёт загрузка меток: в файл их писать не надо
 
     QThread m_ioThread;
     UdpSource *m_udp;

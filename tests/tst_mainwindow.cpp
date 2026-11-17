@@ -10,6 +10,7 @@
 
 #include "app/engine.h"
 #include "app/mainwindow.h"
+#include "app/markspanel.h"
 #include "app/plottab.h"
 #include "app/signaltreemodel.h"
 #include "app/sourcespanel.h"
@@ -33,6 +34,7 @@
 #include <QUdpSocket>
 #include <QDialog>
 #include <QTextBrowser>
+#include <QDockWidget>
 #include <QtTest>
 
 namespace {
@@ -1119,6 +1121,113 @@ private slots:
         /* Повторный вызов второго окна не создаёт. */
         action->trigger();
         QCOMPARE(w.findChildren<QDialog *>(QStringLiteral("shortcutsDialog")).size(), 1);
+    }
+
+    void marksAndAgentServerAreWiredIntoWindow()
+    {
+        um::MainWindow w;
+
+        w.resize(1500, 850);
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+
+        auto *panel = w.findChild<um::MarksPanel *>();
+        auto *dock = w.findChild<QDockWidget *>(QStringLiteral("marksDock"));
+
+        QVERIFY(panel);
+        QVERIFY(dock);
+
+        /* Метки относятся к захвату: у всех графиков одно хранилище - то, что ведёт движок. */
+        um::PlotTab *first = w.currentPlot() ? w.currentPlot() : w.addPlotTab();
+        um::PlotTab *second = w.addPlotTab();
+
+        QCOMPARE(first->view()->marks(), w.engine()->marks());
+        QCOMPARE(second->view()->marks(), w.engine()->marks());
+
+        um::Mark mark;
+
+        mark.start = 5000000;
+        mark.text = QStringLiteral("здесь");
+
+        const int id = w.engine()->marks()->add(mark);
+
+        QCOMPARE(first->view()->bookmarks().size(), 1);
+
+        /* Строка в панели переносит текущий график к метке. */
+        second->view()->setFollow(false);
+        second->view()->setView(60000000, 1000000);
+        emit panel->goToRequested(id);
+        QVERIFY(second->view()->viewStart() <= 5000000);
+        QVERIFY(second->view()->viewStart() + second->view()->viewSpan() >= 5000000);
+
+        /* Метка, выбранная на графике, выделяется в панели. */
+        emit second->view()->markActivated(id);
+        QCOMPARE(panel->selectedIds(), QVector<int>({id}));
+
+        /* Сервер для агента включается из меню; без включения порт не слушается. */
+        QAction *mcp = w.findChild<QAction *>(QStringLiteral("mcpAction"));
+
+        QVERIFY(mcp);
+        QVERIFY(mcp->isCheckable());
+        QVERIFY(w.findChild<QAction *>(QStringLiteral("mcpCopyCommand")));
+
+        /* Снимок окна с метками на настоящем захвате: файл задаётся переменной UNIMON_TEST_CAPTURE. */
+        const QString shots = qEnvironmentVariable("UNIMON_TEST_SHOTS");
+        const QString capture = qEnvironmentVariable("UNIMON_TEST_CAPTURE");
+
+        if (shots.isEmpty() || capture.isEmpty()) {
+            return;
+        }
+
+        QString error;
+
+        QVERIFY2(w.openCaptureFile(capture, &error), qPrintable(error));
+
+        QStringList paths;
+        const um::Registry *registry = w.engine()->registry();
+
+        for (int i = 0; i < registry->signalCount() && paths.size() < 9; i++) {
+            paths.append(registry->signal(i).path);
+        }
+
+        w.addToPlot(paths);
+
+        um::WaveformView *view = w.currentPlot()->view();
+        um::Mark point;
+        um::Mark interval;
+        um::Mark agent;
+
+        view->setFollow(false);
+        view->setView(0, 20000000);
+        point.start = 4000000;
+        point.signal = paths.value(0);
+        point.text = QStringLiteral("странный переход");
+        interval.interval = true;
+        interval.start = 8000000;
+        interval.end = 11000000;
+        interval.signal = paths.value(2);
+        interval.text = QStringLiteral("слишком долго");
+        agent.interval = true;
+        agent.start = 13500000;
+        agent.end = 14200000;
+        agent.author = um::MarkAuthor::Agent;
+        agent.signal = paths.value(1);
+        agent.text = QStringLiteral("причина: таймаут в FSM");
+        w.engine()->marks()->clear();
+        w.engine()->marks()->add(point);
+        w.engine()->marks()->add(interval);
+        w.engine()->marks()->add(agent);
+        w.engine()->marks()->setNote(QStringLiteral("Стенд 2. На 0:08 выдернули кабель питания."));
+        view->placeCursorAt(0, 8000000);
+        view->placeCursorAt(1, 11000000);
+        dock->show();
+        dock->raise();
+        QTest::qWait(300);
+        QDir().mkpath(shots);
+        QVERIFY(w.grab().save(shots + QStringLiteral("/marks.png")));
+
+        /* Файл меток рядом с захватом тест за собой убирает. */
+        w.engine()->marks()->clear();
     }
 };
 

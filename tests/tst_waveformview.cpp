@@ -26,6 +26,7 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QToolTip>
+#include <QClipboard>
 #include <QtTest>
 
 #include <cmath>
@@ -594,12 +595,12 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(&view));
 
         /* Alt отключает примагничивание: курсор встаёт ровно под указателем. */
-        QTest::mouseClick(&view, Qt::RightButton, Qt::AltModifier, QPoint(kNameWidth + 200, 200));
+        QTest::mouseClick(&view, Qt::MiddleButton, Qt::AltModifier, QPoint(kNameWidth + 200, 200));
         QVERIFY(!status.isEmpty());
         QVERIFY(status.last()[0].toString().contains(QStringLiteral("X1 = ")));
         QVERIFY(!status.last()[0].toString().contains(QStringLiteral("X2")));
 
-        QTest::mouseClick(&view, Qt::RightButton, Qt::AltModifier, QPoint(kNameWidth + 700, 200));
+        QTest::mouseClick(&view, Qt::MiddleButton, Qt::AltModifier, QPoint(kNameWidth + 700, 200));
 
         const QString text = status.last()[0].toString();
 
@@ -652,21 +653,21 @@ private slots:
         TimeUs cursor = 0;
 
         QVERIFY(!view.cursor(0));
-        QTest::mouseClick(&view, Qt::RightButton, Qt::NoModifier, QPoint(edgeX + 3, 200));
+        QTest::mouseClick(&view, Qt::MiddleButton, Qt::NoModifier, QPoint(edgeX + 3, 200));
         QVERIFY(view.cursor(0, &cursor));
         QCOMPARE(cursor, edge);
         QVERIFY(!view.cursor(1));
 
         /* С Alt курсор остаётся под указателем. */
         view.clearCursors();
-        QTest::mouseClick(&view, Qt::RightButton, Qt::AltModifier, QPoint(edgeX + 3, 200));
+        QTest::mouseClick(&view, Qt::MiddleButton, Qt::AltModifier, QPoint(edgeX + 3, 200));
         QVERIFY(view.cursor(0, &cursor));
         QVERIFY(cursor != edge);
         QVERIFY(qAbs(cursor - edge) < 20000);
 
         /* Далеко от смены значения примагничивания нет. */
         view.clearCursors();
-        QTest::mouseClick(&view, Qt::RightButton, Qt::NoModifier, QPoint(edgeX - 200, 200));
+        QTest::mouseClick(&view, Qt::MiddleButton, Qt::NoModifier, QPoint(edgeX - 200, 200));
         QVERIFY(view.cursor(0, &cursor));
         QVERIFY(edge - cursor > 150000);
 
@@ -828,7 +829,7 @@ private slots:
 
         view.setView(1000, 2000000);
         view.setTimeMode(TimeMode::Pc);
-        QTest::mouseClick(&view, Qt::RightButton, Qt::AltModifier, QPoint(kNameWidth + 200, 200));
+        QTest::mouseClick(&view, Qt::MiddleButton, Qt::AltModifier, QPoint(kNameWidth + 200, 200));
         QVERIFY(view.cursor(0));
         QVERIFY(!view.follow());
         follow.clear();
@@ -851,7 +852,7 @@ private slots:
         /* Между сбросом и привязкой отрисовка и "показать всё" в реестр по старым номерам не лезут. */
         view.grab();
         view.fitAll();
-        QTest::mouseClick(&view, Qt::RightButton, Qt::NoModifier, QPoint(kNameWidth + 300, 100));
+        QTest::mouseClick(&view, Qt::MiddleButton, Qt::NoModifier, QPoint(kNameWidth + 300, 100));
         view.grab();
 
         define(registry, QStringLiteral("2A"), QStringLiteral("CH"), {QStringLiteral("STATE"), QStringLiteral("UP")});
@@ -1203,7 +1204,7 @@ private slots:
         const TimeUs start = view.viewStart();
         const int x1 = kNameWidth + 200;
 
-        QTest::mouseClick(&view, Qt::RightButton, Qt::AltModifier, QPoint(x1, 200));
+        QTest::mouseClick(&view, Qt::MiddleButton, Qt::AltModifier, QPoint(x1, 200));
 
         TimeUs cursor = 0;
 
@@ -1256,8 +1257,8 @@ private slots:
 
         const int x = kNameWidth + 300;
 
-        QTest::mouseClick(&view, Qt::RightButton, Qt::AltModifier, QPoint(x, 200));
-        QTest::mouseClick(&view, Qt::RightButton, Qt::AltModifier, QPoint(x + 4, 200));
+        QTest::mouseClick(&view, Qt::MiddleButton, Qt::AltModifier, QPoint(x, 200));
+        QTest::mouseClick(&view, Qt::MiddleButton, Qt::AltModifier, QPoint(x + 4, 200));
 
         TimeUs first = 0;
         TimeUs second = 0;
@@ -1299,7 +1300,7 @@ private slots:
 
         const int x = kNameWidth + 200;
 
-        QTest::mouseClick(&view, Qt::RightButton, Qt::AltModifier, QPoint(x, 200));
+        QTest::mouseClick(&view, Qt::MiddleButton, Qt::AltModifier, QPoint(x, 200));
 
         TimeUs cursor = 0;
 
@@ -1578,7 +1579,7 @@ private slots:
 
         const int x = kNameWidth + 300;
 
-        QTest::mouseClick(&view, Qt::RightButton, Qt::AltModifier, QPoint(x, 200));
+        QTest::mouseClick(&view, Qt::MiddleButton, Qt::AltModifier, QPoint(x, 200));
         QTest::mousePress(&view, Qt::LeftButton, Qt::AltModifier, QPoint(x, 200));
         sendMove(view, QPoint(x + 50, 200), Qt::LeftButton, Qt::AltModifier);
 
@@ -1656,7 +1657,7 @@ private slots:
 
         const int x = kNameWidth + 300;
 
-        QTest::mouseClick(&view, Qt::RightButton, Qt::AltModifier, QPoint(x, 200));
+        QTest::mouseClick(&view, Qt::MiddleButton, Qt::AltModifier, QPoint(x, 200));
         QTest::mousePress(&view, Qt::LeftButton, Qt::AltModifier, QPoint(x, 200));
         sendMove(view, QPoint(x + 20, 200), Qt::LeftButton, Qt::AltModifier);
         QCOMPARE(view.QWidget::cursor().shape(), Qt::SizeHorCursor);
@@ -1692,8 +1693,8 @@ private slots:
         QCOMPARE(wall.majorTicks(), plain.majorTicks());
         QCOMPARE(wall.majorTickLabels(), plain.majorTickLabels());
 
-        QTest::mouseClick(&plain, Qt::RightButton, Qt::AltModifier, QPoint(kNameWidth + 300, 200));
-        QTest::mouseClick(&wall, Qt::RightButton, Qt::AltModifier, QPoint(kNameWidth + 300, 200));
+        QTest::mouseClick(&plain, Qt::MiddleButton, Qt::AltModifier, QPoint(kNameWidth + 300, 200));
+        QTest::mouseClick(&wall, Qt::MiddleButton, Qt::AltModifier, QPoint(kNameWidth + 300, 200));
         QVERIFY(!plainStatus.isEmpty());
         QCOMPARE(wallStatus.last()[0].toString(), plainStatus.last()[0].toString());
 
@@ -1737,8 +1738,8 @@ private slots:
         QVERIFY(!labels[midnight - 1].contains(QLatin1Char('.')) || step < 1000000);
 
         /* Окно переходит полночь: время в статусе с датой. */
-        QTest::mouseClick(&view, Qt::RightButton, Qt::AltModifier, QPoint(kNameWidth + plotWidth(view) / 4, 200));
-        QTest::mouseClick(&view, Qt::RightButton, Qt::AltModifier, QPoint(kNameWidth + plotWidth(view) * 3 / 4, 200));
+        QTest::mouseClick(&view, Qt::MiddleButton, Qt::AltModifier, QPoint(kNameWidth + plotWidth(view) / 4, 200));
+        QTest::mouseClick(&view, Qt::MiddleButton, Qt::AltModifier, QPoint(kNameWidth + plotWidth(view) * 3 / 4, 200));
 
         const QString text = status.last()[0].toString();
 
@@ -1748,7 +1749,7 @@ private slots:
         /* Захват в пределах суток и окно тоже: даты нет. */
         registry.setOriginWallMs(QDateTime(QDate(2024, 6, 15), QTime(12, 0, 0)).toMSecsSinceEpoch());
         view.clearCursors();
-        QTest::mouseClick(&view, Qt::RightButton, Qt::AltModifier, QPoint(kNameWidth + plotWidth(view) / 4, 200));
+        QTest::mouseClick(&view, Qt::MiddleButton, Qt::AltModifier, QPoint(kNameWidth + plotWidth(view) / 4, 200));
 
         const QString same = status.last()[0].toString();
 
@@ -1759,7 +1760,7 @@ private slots:
         registry.stopClock(TimeUs(13) * 3600 * 1000000);
         view.clearCursors();
         view.setView(1000000, 60000000);
-        QTest::mouseClick(&view, Qt::RightButton, Qt::AltModifier, QPoint(kNameWidth + plotWidth(view) / 4, 200));
+        QTest::mouseClick(&view, Qt::MiddleButton, Qt::AltModifier, QPoint(kNameWidth + plotWidth(view) / 4, 200));
         QVERIFY2(status.last()[0].toString().contains(QStringLiteral("X1 = 15.06 12:00:")),
                  qPrintable(status.last()[0].toString()));
     }
@@ -2068,7 +2069,7 @@ private slots:
         QCOMPARE(image.pixelColor(xAt(5.5), kRuler + 65), green);
 
         /* Подпись у курсора - число, а не ключ. */
-        QTest::mouseClick(&view, Qt::RightButton, Qt::AltModifier, QPoint(xAt(2.5), 200));
+        QTest::mouseClick(&view, Qt::MiddleButton, Qt::AltModifier, QPoint(xAt(2.5), 200));
         QCOMPARE(view.traceValueText(0), QStringLiteral("-1.5"));
     }
 
@@ -2133,11 +2134,11 @@ private slots:
 
         const int pw = plotWidth(view);
 
-        QTest::mouseClick(&view, Qt::RightButton, Qt::AltModifier, QPoint(kNameWidth + pw * 3 / 10, 200));
+        QTest::mouseClick(&view, Qt::MiddleButton, Qt::AltModifier, QPoint(kNameWidth + pw * 3 / 10, 200));
         QCOMPARE(view.traceValueText(0), QStringLiteral("3.3 V"));
 
         view.clearCursors();
-        QTest::mouseClick(&view, Qt::RightButton, Qt::AltModifier, QPoint(kNameWidth + pw * 7 / 10, 200));
+        QTest::mouseClick(&view, Qt::MiddleButton, Qt::AltModifier, QPoint(kNameWidth + pw * 7 / 10, 200));
         QCOMPARE(view.traceValueText(0), QStringLiteral("5 V"));
 
         /* Той же подписью, если целое с масштабом нарисовать кривой. */
@@ -2181,7 +2182,7 @@ private slots:
         QCOMPARE(image.pixelColor(xAt(3.5), kRuler + 6), green);
         QCOMPARE(image.pixelColor(xAt(7.0), kRuler + 65), green);
 
-        QTest::mouseClick(&view, Qt::RightButton, Qt::AltModifier, QPoint(xAt(3.0), 200));
+        QTest::mouseClick(&view, Qt::MiddleButton, Qt::AltModifier, QPoint(xAt(3.0), 200));
         QCOMPARE(view.traceValueText(0), QStringLiteral("90 m"));
     }
 
@@ -2208,13 +2209,13 @@ private slots:
         const auto xAt = [&](const double seconds) { return kNameWidth + static_cast<int>(seconds * 1e6 * pw / 10000000.0); };
 
         /* Подпись у курсора - сама строка, без номера и скобок. */
-        QTest::mouseClick(&view, Qt::RightButton, Qt::AltModifier, QPoint(xAt(3.0), 200));
+        QTest::mouseClick(&view, Qt::MiddleButton, Qt::AltModifier, QPoint(xAt(3.0), 200));
         QCOMPARE(view.traceValueText(0), QStringLiteral("alpha"));
         view.clearCursors();
-        QTest::mouseClick(&view, Qt::RightButton, Qt::AltModifier, QPoint(xAt(5.0), 200));
+        QTest::mouseClick(&view, Qt::MiddleButton, Qt::AltModifier, QPoint(xAt(5.0), 200));
         QCOMPARE(view.traceValueText(0), QStringLiteral("beta"));
         view.clearCursors();
-        QTest::mouseClick(&view, Qt::RightButton, Qt::AltModifier, QPoint(xAt(7.0), 200));
+        QTest::mouseClick(&view, Qt::MiddleButton, Qt::AltModifier, QPoint(xAt(7.0), 200));
         QCOMPARE(view.traceValueText(0), QString());
         view.clearCursors();
 
@@ -2277,10 +2278,10 @@ private slots:
 
         const int pw = plotWidth(view);
 
-        QTest::mouseClick(&view, Qt::RightButton, Qt::AltModifier, QPoint(kNameWidth + pw * 3 / 10, 200));
+        QTest::mouseClick(&view, Qt::MiddleButton, Qt::AltModifier, QPoint(kNameWidth + pw * 3 / 10, 200));
         QCOMPARE(view.traceValueText(0), QStringLiteral("0x1F"));
         view.clearCursors();
-        QTest::mouseClick(&view, Qt::RightButton, Qt::AltModifier, QPoint(kNameWidth + pw * 7 / 10, 200));
+        QTest::mouseClick(&view, Qt::MiddleButton, Qt::AltModifier, QPoint(kNameWidth + pw * 7 / 10, 200));
         QCOMPARE(view.traceValueText(0), QStringLiteral("0x0A"));
     }
 
@@ -2641,6 +2642,196 @@ private slots:
         QTest::mouseClick(&view, Qt::LeftButton, Qt::NoModifier, QPoint(40, view.height() - 40));
         QCOMPARE(view.selectedTraces(), QVector<int>());
         view.grab();
+    }
+
+    void marksArePointsAndIntervalsOfTheCapture()
+    {
+        Fixture f;
+        WaveformView view(&f.registry);
+
+        f.add(QStringLiteral("U"), ValueKind::Unsigned, 7, 9);
+        view.addSignals({QStringLiteral("T/G/U")});
+        view.setTimeMode(TimeMode::Pc);
+        view.resize(kNameWidth + 1000 + 40, 400);
+        view.setView(0, 10000000);
+        view.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+        QSignalSpy changed(&view, &WaveformView::bookmarksChanged);
+
+        /* Точка на сигнале. */
+        const int point = view.addPointMark(3000000, QStringLiteral("T/G/U"), QStringLiteral("странно"));
+
+        QVERIFY(point > 0);
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(view.marks()->find(point)->signal, QStringLiteral("T/G/U"));
+        QVERIFY(!view.marks()->find(point)->interval);
+
+        /* Интервал ставится только между двумя курсорами, в любом их порядке. */
+        QCOMPARE(view.addIntervalMark(QStringLiteral("рано")), 0);
+        view.placeCursorAt(0, 6000000);
+        QCOMPARE(view.addIntervalMark(QStringLiteral("рано")), 0);
+        view.placeCursorAt(1, 4000000);
+
+        const int interval = view.addIntervalMark(QStringLiteral("долго"));
+
+        QVERIFY(interval > point);
+        QVERIFY(view.marks()->find(interval)->interval);
+        QCOMPARE(view.marks()->find(interval)->start, TimeUs(4000000));
+        QCOMPARE(view.marks()->find(interval)->end, TimeUs(6000000));
+        view.grab();
+
+        /* Курсоры на метку: у точки один X1, у интервала оба. */
+        TimeUs t = 0;
+
+        QVERIFY(view.measureMark(point));
+        QVERIFY(view.cursor(0, &t));
+        QCOMPARE(t, TimeUs(3000000));
+        QVERIFY(!view.cursor(1, &t));
+        QVERIFY(view.measureMark(interval));
+        QVERIFY(view.cursor(1, &t));
+        QCOMPARE(t, TimeUs(6000000));
+        QVERIFY(!view.measureMark(999));
+
+        /* Показать метку вне окна: окно встаёт на неё, слежение выключается. */
+        view.setView(15000000, 1000000);
+        QVERIFY(view.showMark(point));
+        QVERIFY(view.viewStart() <= 3000000 && view.viewStart() + view.viewSpan() >= 3000000);
+        QCOMPARE(view.viewSpan(), TimeUs(1000000));
+        QVERIFY(!view.follow());
+
+        /* Интервал шире окна показывается целиком. */
+        QVERIFY(view.showMark(interval));
+        QVERIFY(view.viewStart() < 4000000 && view.viewStart() + view.viewSpan() > 6000000);
+
+        /* Скрытая метка остаётся в хранилище, но переход по меткам её пропускает. */
+        Mark hidden = *view.marks()->find(point);
+
+        hidden.visible = false;
+        view.marks()->update(hidden);
+        view.setView(0, 1000000);
+        QVERIFY(view.gotoBookmark(true));
+        QCOMPARE(view.viewStart() + view.viewSpan() / 2, TimeUs(4000000));
+        view.grab();
+    }
+
+    void sharedMarksBelongToTheirOwner()
+    {
+        Fixture f;
+        MarkStore store;
+        WaveformView a(&f.registry);
+        WaveformView b(&f.registry);
+
+        a.setMarks(&store);
+        b.setMarks(&store);
+        QCOMPARE(a.marks(), &store);
+
+        /* Метка, поставленная на одном графике, есть и на другом. */
+        QSignalSpy changed(&b, &WaveformView::bookmarksChanged);
+
+        a.addBookmark(1000, QStringLiteral("общая"));
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(b.bookmarks().size(), 1);
+
+        /* Общее хранилище график при сбросе реестра не стирает, своё - стирает. */
+        WaveformView own(&f.registry);
+
+        own.addBookmark(1000, QStringLiteral("своя"));
+        f.registry.reset();
+        QCOMPARE(store.marks().size(), 1);
+        QCOMPARE(own.bookmarks().size(), 0);
+
+        /* nullptr возвращает графику собственное хранилище. */
+        a.setMarks(nullptr);
+        QVERIFY(a.marks() != &store);
+        QCOMPARE(a.bookmarks().size(), 0);
+    }
+
+    void rightButtonMenuAndKeysPlaceCursorsAndMarks()
+    {
+        Fixture f;
+        WaveformView view(&f.registry);
+
+        f.add(QStringLiteral("U"), ValueKind::Unsigned, 7, 9);
+        view.addSignals({QStringLiteral("T/G/U")});
+        view.setTimeMode(TimeMode::Pc);
+        view.resize(kNameWidth + 1000 + 40, 400);
+        view.setView(0, 10000000);
+        view.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+        const int pw = plotWidth(view);
+        const auto xAt = [&](const double seconds) { return kNameWidth + static_cast<int>(seconds * pw / 10.0); };
+        const QPoint pos(xAt(3.5), kRuler + 10);
+        TimeUs t = 0;
+
+        /* Меню: курсоры сюда, метка здесь, интервал (пока нет обоих курсоров - выключен), ссылка. */
+        {
+            const QScopedPointer<QMenu> menu(view.createPlotMenu(pos, false));
+            QAction *x1 = menu->findChild<QAction *>(QStringLiteral("plotMenuX1"));
+            QAction *x2 = menu->findChild<QAction *>(QStringLiteral("plotMenuX2"));
+            QAction *point = menu->findChild<QAction *>(QStringLiteral("plotMenuPoint"));
+            QAction *interval = menu->findChild<QAction *>(QStringLiteral("plotMenuInterval"));
+            QAction *copy = menu->findChild<QAction *>(QStringLiteral("plotMenuCopy"));
+            QAction *clear = menu->findChild<QAction *>(QStringLiteral("plotMenuClearCursors"));
+
+            QVERIFY(x1 && x2 && point && interval && copy && clear);
+            QVERIFY(!interval->isEnabled());
+            QVERIFY(!clear->isEnabled());
+
+            x1->trigger();
+            QVERIFY(view.cursor(0, &t));
+            QCOMPARE(t, timeAtX(view, pos.x()));
+            QVERIFY(!view.cursor(1, &t));
+
+            /* Ссылка называет момент и луч, по которому щёлкнули. */
+            copy->trigger();
+
+            const QString reference = QGuiApplication::clipboard()->text();
+
+            QVERIFY2(reference.startsWith(QStringLiteral("момент 3.")), qPrintable(reference));
+            QVERIFY2(reference.endsWith(QStringLiteral("сигнал T/G/U")), qPrintable(reference));
+        }
+
+        {
+            const QScopedPointer<QMenu> menu(view.createPlotMenu(QPoint(xAt(6.0), kRuler + 10), false));
+
+            menu->findChild<QAction *>(QStringLiteral("plotMenuX2"))->trigger();
+            QVERIFY(view.cursor(1, &t));
+            QCOMPARE(t, timeAtX(view, xAt(6.0)));
+        }
+
+        {
+            const QScopedPointer<QMenu> menu(view.createPlotMenu(pos, false));
+
+            QVERIFY(menu->findChild<QAction *>(QStringLiteral("plotMenuInterval"))->isEnabled());
+            menu->findChild<QAction *>(QStringLiteral("plotMenuClearCursors"))->trigger();
+            QVERIFY(!view.cursor(0, &t));
+        }
+
+        /* Клавиши 1 и 2 ставят курсоры под указателем. */
+        sendMove(view, QPoint(xAt(1.0), kRuler + 10), Qt::NoButton, Qt::AltModifier);
+        QTest::keyClick(&view, Qt::Key_1, Qt::AltModifier);
+        QVERIFY(view.cursor(0, &t));
+        QCOMPARE(t, timeAtX(view, xAt(1.0)));
+        sendMove(view, QPoint(xAt(8.0), kRuler + 10), Qt::NoButton, Qt::AltModifier);
+        QTest::keyClick(&view, Qt::Key_2, Qt::AltModifier);
+        QVERIFY(view.cursor(1, &t));
+        QCOMPARE(t, timeAtX(view, xAt(8.0)));
+
+        /* Средняя кнопка продолжает очередь: после X2 снова X1. */
+        QTest::mouseClick(&view, Qt::MiddleButton, Qt::AltModifier, QPoint(xAt(2.0), 200));
+        QVERIFY(view.cursor(0, &t));
+        QCOMPARE(t, timeAtX(view, xAt(2.0)));
+
+        /* Щелчок по флажку метки на шкале сообщает, какую метку выбрали. */
+        const int id = view.addPointMark(timeAtX(view, xAt(5.0)), QString(), QStringLiteral("здесь"));
+        QSignalSpy activated(&view, &WaveformView::markActivated);
+
+        view.grab();
+        QTest::mouseClick(&view, Qt::LeftButton, Qt::NoModifier, QPoint(xAt(5.0) + 3, 6));
+        QCOMPARE(activated.count(), 1);
+        QCOMPARE(activated.first().first().toInt(), id);
     }
 
     void enumAndBoolAutoStylesStayTheSame()
