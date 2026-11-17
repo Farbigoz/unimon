@@ -61,7 +61,7 @@ PlotTab::PlotTab(Registry *registry, QWidget *parent) : QWidget(parent)
         QStringLiteral("Убрать курсоры"), QStringLiteral("clearCursorsButton"),
         QStringLiteral("Курсоры X1 и X2 ставятся правой кнопкой мыши по очереди или кнопкой мыши по шкале\n"
                        "времени (левая - X1, правая - X2); поставленный курсор можно перетащить."));
-    m_group = makeButton(QStringLiteral("Группировать по устройствам"), QStringLiteral("groupButton"),
+    m_group = makeButton(QStringLiteral("Разложить по устройствам (свои группы на это время не показываются)"), QStringLiteral("groupButton"),
                          QStringLiteral("Лучи одного устройства подряд под заголовком с его именем;\n"
                                         "щелчок по заголовку сворачивает группу."));
     m_group->setCheckable(true);
@@ -185,6 +185,8 @@ PlotConfig PlotTab::config() const
     config.wallClock = m_view->wallClock();
     config.spanUs = m_view->viewSpan();
     config.traces = m_view->traceConfigs();
+    config.groups = m_view->groupConfigs();
+    config.nameWidth = m_view->nameWidthSetting();
 
     return config;
 }
@@ -197,6 +199,8 @@ void PlotTab::applyConfig(const PlotConfig &config)
     m_axisMode->setCurrentIndex(config.wallClock ? 1 : 0);
     m_view->setWallClock(config.wallClock);
     m_view->setViewSpan(config.spanUs);
+    m_view->setNameWidth(config.nameWidth);
+    m_view->setGroupConfigs(config.groups);
     m_view->setTraceConfigs(config.traces);
 }
 

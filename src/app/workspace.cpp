@@ -87,7 +87,22 @@ QJsonObject plotToJson(const PlotConfig &plot)
         t.insert(QStringLiteral("path"), trace.path);
         t.insert(QStringLiteral("style"), styleName(trace.style));
         t.insert(QStringLiteral("color"), trace.color);
+
+        if (!trace.group.isEmpty()) {
+            t.insert(QStringLiteral("group"), trace.group);
+        }
+
         traces.append(t);
+    }
+
+    QJsonArray groups;
+
+    for (const GroupConfig &group : plot.groups) {
+        QJsonObject g;
+
+        g.insert(QStringLiteral("name"), group.name);
+        g.insert(QStringLiteral("collapsed"), group.collapsed);
+        groups.append(g);
     }
 
     QJsonObject o;
@@ -96,7 +111,12 @@ QJsonObject plotToJson(const PlotConfig &plot)
     o.insert(QStringLiteral("timeMode"), timeModeName(plot.timeMode));
     o.insert(QStringLiteral("axis"), plot.wallClock ? QStringLiteral("wall") : QStringLiteral("elapsed"));
     o.insert(QStringLiteral("spanUs"), static_cast<double>(plot.spanUs));
+    o.insert(QStringLiteral("nameWidth"), plot.nameWidth);
     o.insert(QStringLiteral("traces"), traces);
+
+    if (!groups.isEmpty()) {
+        o.insert(QStringLiteral("groups"), groups);
+    }
 
     return o;
 }
@@ -111,6 +131,10 @@ PlotConfig plotFromJson(const QJsonObject &o)
     plot.wallClock = (o.value(QStringLiteral("axis")).toString() == QLatin1String("wall"));
     plot.spanUs = defaults.spanUs;
 
+    const double nameWidth = o.value(QStringLiteral("nameWidth")).toDouble(defaults.nameWidth);
+
+    plot.nameWidth = (nameWidth >= 1.0 && nameWidth <= 10000.0) ? static_cast<int>(nameWidth) : defaults.nameWidth;
+
     const QJsonValue span = o.value(QStringLiteral("spanUs"));
 
     if (span.isDouble()) {
@@ -119,6 +143,23 @@ PlotConfig plotFromJson(const QJsonObject &o)
         if (v > 0.0 && v <= kMaxSpanUs) {
             plot.spanUs = static_cast<TimeUs>(v);
         }
+    }
+
+    QSet<QString> groupNames;
+
+    for (const QJsonValue &gv : o.value(QStringLiteral("groups")).toArray()) {
+        const QJsonObject g = gv.toObject();
+        GroupConfig group;
+
+        group.name = g.value(QStringLiteral("name")).toString().trimmed();
+        group.collapsed = g.value(QStringLiteral("collapsed")).toBool(false);
+
+        if (group.name.isEmpty() || groupNames.contains(group.name)) {
+            continue;
+        }
+
+        groupNames.insert(group.name);
+        plot.groups.append(group);
     }
 
     const QJsonArray traces = o.value(QStringLiteral("traces")).toArray();
@@ -140,6 +181,17 @@ PlotConfig plotFromJson(const QJsonObject &o)
         const double color = t.value(QStringLiteral("color")).toDouble(0.0);
 
         trace.color = (color >= 0.0 && color <= 2147483647.0) ? static_cast<int>(color) : 0;
+        trace.group = t.value(QStringLiteral("group")).toString().trimmed();
+
+        /* Группа, которой нет в списке групп: файл правили руками. Группа заводится в конце списка. */
+        if (!trace.group.isEmpty() && !groupNames.contains(trace.group)) {
+            GroupConfig group;
+
+            group.name = trace.group;
+            groupNames.insert(group.name);
+            plot.groups.append(group);
+        }
+
         plot.traces.append(trace);
     }
 
@@ -176,7 +228,7 @@ bool writeJson(const QString &path, const QJsonObject &json, QString *error)
 bool operator==(const PlotConfig &a, const PlotConfig &b)
 {
     return a.name == b.name && a.timeMode == b.timeMode && a.wallClock == b.wallClock && a.spanUs == b.spanUs
-           && a.traces == b.traces;
+           && a.traces == b.traces && a.groups == b.groups && a.nameWidth == b.nameWidth;
 }
 
 bool operator==(const Workspace &a, const Workspace &b)

@@ -45,6 +45,14 @@
  * выводит луч из его группы. Если все лучи с одного устройства или включена
  * группировка, имена пишутся без устройства, полный путь - в подсказке.
  *
+ * Свои группы (addGroup, setTraceGroup): именованные заголовки, под которые лучи
+ * раскладывает пользователь. Лучи вне групп стоят сверху, ниже - группы в порядке
+ * groups(), в том числе пустые. Список лучей держится в том же порядке, что и на
+ * экране: смена группы луча переставляет его в traceConfigs(). Луч, брошенный на
+ * заголовок, уходит в эту группу; брошенный на луч - встаёт рядом с ним и берёт
+ * его группу; брошенный ниже всего списка - выходит из группы. Пока включена
+ * группировка по устройствам, свои группы не показываются, но и не теряются.
+ *
  * Закладки - отметки на оси времени с подписью; относятся к захвату и, как курсоры,
  * снимаются при сбросе реестра.
  *
@@ -189,8 +197,25 @@ public:
      */
     QString hoverValueText();
 
-    /* Выбранный луч или -1. */
+    /* Выбранный луч или -1. Когда выбрано несколько - тот, по которому щёлкнули последним. */
     int selectedTrace() const { return m_selected; }
+
+    /*
+     * Все выбранные лучи по возрастанию номера (только те, что на экране, не в свёрнутой
+     * группе). Ctrl + щелчок по имени добавляет луч к выбранным или убирает, Shift + щелчок
+     * выбирает все лучи от выбранного до этого. Выбранные лучи переставляются мышью,
+     * уходят в группу и убираются (Delete) вместе.
+     */
+    QVector<int> selectedTraces() const;
+
+    /*
+     * Ширина колонки имён. Заданная ширина хранится как есть (nameWidthSetting), а на
+     * экране колонка не шире, чем позволяет окно: графику остаётся не меньше 150 пикселей.
+     * Меняется мышью за границу между именами и графиком.
+     */
+    int nameWidth() const;
+    int nameWidthSetting() const { return m_nameWidth; }
+    void setNameWidth(int width);
 
     TraceStyle traceStyle(int row) const { return m_traces[row].style; }
     void setTraceStyle(int row, TraceStyle style);
@@ -268,12 +293,35 @@ public:
     bool grouped() const { return m_grouped; }
     void setGrouped(bool on);
 
-    /* Свёрнута ли группа устройства device (первая часть пути). */
-    bool groupCollapsed(const QString &device) const { return m_collapsed.contains(device); }
-    void setGroupCollapsed(const QString &device, bool collapsed);
+    /*
+     * Свои группы лучей, в порядке показа. Имя группы - непустая строка без пробелов
+     * по краям, имена не повторяются. addGroup и renameGroup возвращают false, если
+     * имя пустое или занято (renameGroup - и если группы from нет).
+     */
+    QStringList groups() const { return m_userGroups; }
+    bool addGroup(const QString &name);
+    bool renameGroup(const QString &from, const QString &to);
 
-    /* Строка заголовка группы на экране; пустой прямоугольник, если группировка выключена или группы нет. */
-    QRect groupHeaderRect(const QString &device) const;
+    /* Убирает группу; её лучи остаются на графике вне групп (withTraces - убираются вместе с ней). */
+    void removeGroup(const QString &name, bool withTraces = false);
+
+    /* Ставит группу на место index в списке групп. */
+    void moveGroup(const QString &name, int index);
+
+    /* Группа луча; пусто - луч вне групп. Группа, которой ещё нет, заводится в конце списка. */
+    QString traceGroup(int row) const;
+    void setTraceGroup(int row, const QString &group);
+
+    /* Группы для рабочего пространства. setGroupConfigs заменяет список; лучи исчезнувших групп выходят из групп. */
+    QVector<GroupConfig> groupConfigs() const;
+    void setGroupConfigs(const QVector<GroupConfig> &groups);
+
+    /* Свёрнута ли группа: своя - по имени, при группировке по устройствам - по устройству (первая часть пути). */
+    bool groupCollapsed(const QString &group) const { return m_collapsed.contains(group); }
+    void setGroupCollapsed(const QString &group, bool collapsed);
+
+    /* Строка заголовка группы на экране; пустой прямоугольник, если такого заголовка сейчас нет. */
+    QRect groupHeaderRect(const QString &group) const;
 
     /* Строка луча на экране (во всю ширину); пустой прямоугольник, если луч в свёрнутой группе. */
     QRect traceRect(int row) const;
@@ -334,6 +382,7 @@ private:
         int signal = -1; // номер в реестре или -1, пока сигнал не появился
         int color = 0;   // номер цвета: закреплён за лучом и не меняется при перестановках
         TraceStyle style = TraceStyle::Auto;
+        QString group; // своя группа; пусто - вне групп
 
         /* Имя, укороченное под ширину elidedWidth: пересчитывается, только когда ширина или вид имени изменились. */
         QString elidedName;
@@ -388,6 +437,28 @@ private:
     const QVector<RowItem> &rowItems() const;
     void invalidateRows();
     static QString deviceOf(const QString &path);
+
+    /* По чему луч попадает под заголовок: устройство при группировке по устройствам, иначе своя группа. */
+    QString groupKey(const Trace &trace) const;
+
+    /* Свои группы показываются: группировка по устройствам выключена и хоть одна группа есть. */
+    bool userGroupsShown() const { return !m_grouped && !m_userGroups.isEmpty(); }
+
+    /* Ставит лучи в порядок экрана: вне групп, затем по группам; внутри порядок прежний. Выбор едет с лучом. */
+    void normalizeTraces();
+    void groupsChanged();
+    void promptNewGroup(const QStringList &paths);
+    void setGroupOfPaths(const QStringList &paths, const QString &group);
+
+    bool isSelected(int row) const;
+    void selectOnly(int row);
+    void removeSelected();
+
+    /* Лучи, которые поедут за взятым: все выбранные, если взят один из них, иначе он один. */
+    QVector<int> dragRows(int row) const;
+    bool nearNameBorder(const QPoint &pos) const;
+    void showGroupMenu(int group, const QPoint &globalPos);
+    void finishGroupDrop();
     bool shortNames() const;
     QString displayName(const Trace &trace) const;
 
@@ -501,6 +572,10 @@ private:
     int m_hoverY = 0;
     TimeUs m_hoverTime = 0;
     int m_selected = -1;
+    QSet<QString> m_selection;         // пути выбранных лучей; m_selected выбран всегда
+    bool m_collapseOnRelease = false;  // щелчок по одному из нескольких выбранных: остальные снимутся при отпускании
+    int m_nameWidth = 280;
+    bool m_resizeNames = false;        // тянут границу колонки имён
     int m_nextColor = 0;
 
     quint64 m_seenRevision = 0;
@@ -517,6 +592,13 @@ private:
     int m_rowDragPressY = 0;
     int m_rowDragY = 0;
     int m_rowDropIndex = -1; // место вставки: перед лучом с этим номером, traceCount() - в конец
+
+    /* Куда встанет луч, когда показаны свои группы: на заголовок, рядом с лучом или вон из групп. */
+    int m_dropHeader = -1;      // номер группы, на заголовок которой бросают
+    int m_dropRef = -1;         // луч, рядом с которым встанет взятый
+    bool m_dropAfter = false;   // после m_dropRef, а не перед ним
+    bool m_dropUngroup = false; // ниже всего списка: луч выходит из группы
+    int m_dropLineY = -1;       // где рисовать линию вставки
     QTimer *m_autoScroll;
 
     int m_idleFrames = 0; // кадры таймера, пропущенные, пока окно стоит
@@ -528,6 +610,7 @@ private:
 
     /* Группировка и строки списка (см. rowItems()). */
     bool m_grouped = false;
+    QStringList m_userGroups; // свои группы в порядке показа
     QSet<QString> m_collapsed;
     mutable QVector<RowItem> m_items;
     mutable QVector<int> m_itemOfTrace; // номер строки луча в m_items или -1

@@ -868,9 +868,9 @@ private slots:
         QSignalSpy changed(&view, &WaveformView::tracesChanged);
         QVector<TraceConfig> configs;
 
-        configs.append({QStringLiteral("a/b/c"), TraceStyle::Analog, 5});
-        configs.append({QStringLiteral("a/b/d"), TraceStyle::Bit, 2});
-        configs.append({QStringLiteral("a/b/e"), TraceStyle::State, 0});
+        configs.append({QStringLiteral("a/b/c"), TraceStyle::Analog, 5, QString()});
+        configs.append({QStringLiteral("a/b/d"), TraceStyle::Bit, 2, QString()});
+        configs.append({QStringLiteral("a/b/e"), TraceStyle::State, 0, QString()});
 
         view.setTraceConfigs(configs);
         QCOMPARE(view.traceConfigs(), configs);
@@ -879,11 +879,11 @@ private slots:
         /* Пустые и повторные пути пропускаются; цвет < 0 - следующий свободный, после самого большого. */
         QVector<TraceConfig> messy;
 
-        messy.append({QStringLiteral("x/y/1"), TraceStyle::Auto, 3});
-        messy.append({QString(), TraceStyle::Bit, 9});
-        messy.append({QStringLiteral("x/y/2"), TraceStyle::Auto, -1});
-        messy.append({QStringLiteral("x/y/1"), TraceStyle::Bit, 7});
-        messy.append({QStringLiteral("x/y/3"), TraceStyle::State, -1});
+        messy.append({QStringLiteral("x/y/1"), TraceStyle::Auto, 3, QString()});
+        messy.append({QString(), TraceStyle::Bit, 9, QString()});
+        messy.append({QStringLiteral("x/y/2"), TraceStyle::Auto, -1, QString()});
+        messy.append({QStringLiteral("x/y/1"), TraceStyle::Bit, 7, QString()});
+        messy.append({QStringLiteral("x/y/3"), TraceStyle::State, -1, QString()});
 
         view.setTraceConfigs(messy);
         QCOMPARE(changed.count(), 2);
@@ -914,7 +914,7 @@ private slots:
         QCOMPARE(changed.count(), 5);
 
         view.setTraceConfigs({});
-        view.setTraceConfigs({TraceConfig{QString(), TraceStyle::Auto, 0}});
+        view.setTraceConfigs({TraceConfig{QString(), TraceStyle::Auto, 0, QString()}});
         QCOMPARE(changed.count(), 5);
     }
 
@@ -1000,8 +1000,8 @@ private slots:
         config.name = QStringLiteral("игнорируется");
         config.timeMode = TimeMode::Pc;
         config.spanUs = 4000000;
-        config.traces.append({QStringLiteral("a/b/c"), TraceStyle::Analog, 4});
-        config.traces.append({QStringLiteral("a/b/d"), TraceStyle::Bit, 1});
+        config.traces.append({QStringLiteral("a/b/c"), TraceStyle::Analog, 4, QString()});
+        config.traces.append({QStringLiteral("a/b/d"), TraceStyle::Bit, 1, QString()});
 
         tab.applyConfig(config);
         QCOMPARE(mode->currentIndex(), 1);
@@ -2326,6 +2326,321 @@ private slots:
         sendMove(view, QPoint(xAt(8.95), kRuler + 38), Qt::NoButton);
         view.grab();
         QCOMPARE(view.hoverValueText(), QStringLiteral("S: 4"));
+    }
+
+    void userGroupsOrderTracesAndHeaders()
+    {
+        ClockedRegistry registry;
+        WaveformView view(&registry);
+        const auto p = [](const char *name) { return QStringLiteral("d/g/%1").arg(QLatin1String(name)); };
+
+        view.addSignals({p("a"), p("b"), p("c"), p("d"), p("e")});
+        view.resize(kNameWidth + 600, 500);
+        view.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+        QSignalSpy changed(&view, &WaveformView::tracesChanged);
+
+        /* Имя группы непустое и не повторяется. */
+        QVERIFY(view.addGroup(QStringLiteral(" X ")));
+        QVERIFY(!view.addGroup(QStringLiteral("X")));
+        QVERIFY(!view.addGroup(QStringLiteral("  ")));
+        QCOMPARE(view.groups(), QStringList({QStringLiteral("X")}));
+        QCOMPARE(changed.count(), 1);
+
+        /* Пустая группа видна: заголовок стоит под лучами вне групп. */
+        QVERIFY(!view.groupHeaderRect(QStringLiteral("X")).isEmpty());
+        QCOMPARE(view.groupHeaderRect(QStringLiteral("X")).top(), view.traceRect(4).bottom() + 1);
+
+        /* Луч уходит в группу: в списке он встаёт после лучей вне групп, на экране - под заголовком. */
+        view.setTraceGroup(1, QStringLiteral("X"));
+        QCOMPARE(view.tracePaths(), QStringList({p("a"), p("c"), p("d"), p("e"), p("b")}));
+        QCOMPARE(view.traceGroup(4), QStringLiteral("X"));
+        QCOMPARE(view.traceRect(4).top(), view.groupHeaderRect(QStringLiteral("X")).bottom() + 1);
+
+        /* Группа, которой ещё нет, заводится сама, в конце списка групп. */
+        view.setTraceGroup(0, QStringLiteral("Y"));
+        QCOMPARE(view.groups(), QStringList({QStringLiteral("X"), QStringLiteral("Y")}));
+        QCOMPARE(view.tracePaths(), QStringList({p("c"), p("d"), p("e"), p("b"), p("a")}));
+
+        /* Порядок групп задаёт пользователь. */
+        view.moveGroup(QStringLiteral("Y"), 0);
+        QCOMPARE(view.groups(), QStringList({QStringLiteral("Y"), QStringLiteral("X")}));
+        QCOMPARE(view.tracePaths(), QStringList({p("c"), p("d"), p("e"), p("a"), p("b")}));
+        QVERIFY(view.groupHeaderRect(QStringLiteral("Y")).top() < view.groupHeaderRect(QStringLiteral("X")).top());
+
+        /* Переименование: лучи остаются в группе; занятое имя не берётся. */
+        QVERIFY(view.renameGroup(QStringLiteral("X"), QStringLiteral("Z")));
+        QCOMPARE(view.traceGroup(4), QStringLiteral("Z"));
+        QVERIFY(!view.renameGroup(QStringLiteral("Z"), QStringLiteral("Y")));
+        QVERIFY(!view.renameGroup(QStringLiteral("нет такой"), QStringLiteral("Q")));
+
+        /* Свёрнутая группа прячет свои лучи и запоминается в описании групп. */
+        view.setGroupCollapsed(QStringLiteral("Y"), true);
+        QVERIFY(view.traceRect(3).isEmpty());
+        QVERIFY(!view.traceRect(4).isEmpty());
+
+        const QVector<GroupConfig> configs = view.groupConfigs();
+
+        QCOMPARE(configs.size(), 2);
+        QCOMPARE(configs[0].name, QStringLiteral("Y"));
+        QVERIFY(configs[0].collapsed);
+        QVERIFY(!configs[1].collapsed);
+
+        /* Группировка по устройствам свои группы на время прячет, но не теряет. */
+        view.setGrouped(true);
+        QVERIFY(view.groupHeaderRect(QStringLiteral("Z")).isEmpty());
+        QVERIFY(!view.groupHeaderRect(QStringLiteral("d")).isEmpty());
+        view.setGrouped(false);
+        QVERIFY(!view.groupHeaderRect(QStringLiteral("Z")).isEmpty());
+        QCOMPARE(view.traceGroup(4), QStringLiteral("Z"));
+
+        /* Расформировать: лучи остаются вне групп. Убрать с лучами: лучей нет. */
+        view.removeGroup(QStringLiteral("Y"));
+        QCOMPARE(view.groups(), QStringList({QStringLiteral("Z")}));
+        QCOMPARE(view.tracePaths(), QStringList({p("c"), p("d"), p("e"), p("a"), p("b")}));
+        QCOMPARE(view.traceGroup(3), QString());
+        QVERIFY(!view.traceRect(3).isEmpty());
+
+        view.removeGroup(QStringLiteral("Z"), true);
+        QCOMPARE(view.groups(), QStringList());
+        QCOMPARE(view.tracePaths(), QStringList({p("c"), p("d"), p("e"), p("a")}));
+
+        view.grab();
+    }
+
+    void draggingTraceMovesItBetweenGroups()
+    {
+        ClockedRegistry registry;
+        WaveformView view(&registry);
+        const auto p = [](const char *name) { return QStringLiteral("d/g/%1").arg(QLatin1String(name)); };
+        const QString g = QStringLiteral("G");
+
+        view.addSignals({p("a"), p("b"), p("c")});
+        view.addGroup(g);
+        view.resize(kNameWidth + 600, 500);
+        view.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+        const auto drag = [&view](const int row, const QPoint &to) {
+            QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, QPoint(40, view.traceRect(row).top() + 10));
+            sendMove(view, to, Qt::LeftButton);
+            view.grab();
+            QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier, to);
+        };
+
+        /* На заголовок пустой группы: луч уходит в неё. */
+        drag(0, QPoint(40, view.groupHeaderRect(g).center().y()));
+        QCOMPARE(view.tracePaths(), QStringList({p("b"), p("c"), p("a")}));
+        QCOMPARE(view.traceGroup(2), g);
+
+        /* На нижнюю половину луча группы: встаёт после него и берёт его группу. */
+        drag(0, QPoint(40, view.traceRect(2).bottom() - 3));
+        QCOMPARE(view.tracePaths(), QStringList({p("c"), p("a"), p("b")}));
+        QCOMPARE(view.traceGroup(2), g);
+        QCOMPARE(view.selectedTrace(), 2);
+
+        /* На верхнюю половину луча группы: встаёт перед ним. */
+        drag(2, QPoint(40, view.traceRect(1).top() + 3));
+        QCOMPARE(view.tracePaths(), QStringList({p("c"), p("b"), p("a")}));
+
+        /* Ниже всего списка: луч выходит из группы. */
+        drag(2, QPoint(40, view.traceRect(2).bottom() + 40));
+        QCOMPARE(view.tracePaths(), QStringList({p("c"), p("a"), p("b")}));
+        QCOMPARE(view.traceGroup(1), QString());
+        QCOMPARE(view.traceGroup(2), g);
+
+        /* На луч вне групп: луч группы выходит из неё и встаёт рядом. */
+        drag(2, QPoint(40, view.traceRect(0).top() + 3));
+        QCOMPARE(view.tracePaths(), QStringList({p("b"), p("c"), p("a")}));
+        QCOMPARE(view.traceGroup(0), QString());
+
+        /* В свёрнутую группу луч тоже бросается - на заголовок. */
+        view.setGroupCollapsed(g, true);
+        drag(0, QPoint(40, view.groupHeaderRect(g).center().y()));
+        QCOMPARE(view.tracePaths(), QStringList({p("c"), p("a"), p("b")}));
+        QCOMPARE(view.traceGroup(2), g);
+        QCOMPARE(view.selectedTrace(), -1);
+
+        /* Отпустили на своём же месте - ничего не изменилось. */
+        QSignalSpy changed(&view, &WaveformView::tracesChanged);
+
+        drag(0, QPoint(40, view.traceRect(0).top() + 25));
+        QCOMPARE(changed.count(), 0);
+    }
+
+    void groupsSurviveTraceConfigRoundTrip()
+    {
+        ClockedRegistry registry;
+        WaveformView view(&registry);
+
+        view.addSignals({QStringLiteral("d/g/a"), QStringLiteral("d/g/b"), QStringLiteral("d/g/c")});
+        view.addGroup(QStringLiteral("пустая"));
+        view.setTraceGroup(0, QStringLiteral("K"));
+        view.setGroupCollapsed(QStringLiteral("K"), true);
+
+        WaveformView other(&registry);
+
+        other.setGroupConfigs(view.groupConfigs());
+        other.setTraceConfigs(view.traceConfigs());
+        QCOMPARE(other.groups(), view.groups());
+        QCOMPARE(other.tracePaths(), view.tracePaths());
+        QCOMPARE(other.traceGroup(2), QStringLiteral("K"));
+        QVERIFY(other.groupCollapsed(QStringLiteral("K")));
+        QVERIFY(other.groupConfigs() == view.groupConfigs());
+
+        /* Лучи со старой группой, которой в новом списке нет, выходят из групп. */
+        other.setGroupConfigs({});
+        QCOMPARE(other.groups(), QStringList());
+        QCOMPARE(other.traceGroup(2), QString());
+
+        /* Группа, названная только у луча, заводится сама; лучи встают в порядок экрана. */
+        other.setTraceConfigs({TraceConfig{QStringLiteral("d/g/a"), TraceStyle::Auto, 0, QStringLiteral("N")},
+                               TraceConfig{QStringLiteral("d/g/b"), TraceStyle::Auto, 1, QString()}});
+        QCOMPARE(other.groups(), QStringList({QStringLiteral("N")}));
+        QCOMPARE(other.tracePaths(), QStringList({QStringLiteral("d/g/b"), QStringLiteral("d/g/a")}));
+
+        /* Сигнал, добавленный перед лучом группы, попадает в эту группу, добавленный в конец - нет. */
+        other.addSignals({QStringLiteral("d/g/x")}, 1);
+        other.addSignals({QStringLiteral("d/g/y")});
+        QCOMPARE(other.tracePaths(), QStringList({QStringLiteral("d/g/b"), QStringLiteral("d/g/y"), QStringLiteral("d/g/x"),
+                                                  QStringLiteral("d/g/a")}));
+        QCOMPARE(other.traceGroup(2), QStringLiteral("N"));
+        QCOMPARE(other.traceGroup(1), QString());
+    }
+
+    void nameColumnIsResizedByDraggingItsBorder()
+    {
+        ClockedRegistry registry;
+        WaveformView view(&registry);
+
+        view.addSignals({QStringLiteral("d/g/a"), QStringLiteral("d/g/b")});
+        view.resize(kNameWidth + 600, 400);
+        view.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+        QCOMPARE(view.nameWidth(), kNameWidth);
+
+        /* У границы указатель показывает, что её можно тянуть. */
+        sendMove(view, QPoint(kNameWidth + 1, 150), Qt::NoButton);
+        QCOMPARE(view.QWidget::cursor().shape(), Qt::SplitHCursor);
+
+        /* Тянем границу вправо: колонка шире, график начинается правее. */
+        QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, QPoint(kNameWidth, 150));
+        sendMove(view, QPoint(kNameWidth + 120, 150), Qt::LeftButton);
+        QCOMPARE(view.nameWidth(), kNameWidth + 120);
+        QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier, QPoint(kNameWidth + 120, 150));
+        QCOMPARE(view.nameWidth(), kNameWidth + 120);
+        QCOMPARE(view.selectedTrace(), -1);
+
+        /* Место, что раньше было графиком, теперь колонка имён: щелчок там выбирает луч. */
+        QTest::mouseClick(&view, Qt::LeftButton, Qt::NoModifier, QPoint(kNameWidth + 60, view.traceRect(1).top() + 10));
+        QCOMPARE(view.selectedTrace(), 1);
+
+        /* Влево - не уже наименьшей ширины. */
+        QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, QPoint(kNameWidth + 120, 150));
+        sendMove(view, QPoint(10, 150), Qt::LeftButton);
+        QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier, QPoint(10, 150));
+        QCOMPARE(view.nameWidth(), 120);
+
+        /* Заданная ширина больше окна: графику всё равно остаётся место, а после расширения окна колонка дорастает. */
+        view.setNameWidth(800);
+        QCOMPARE(view.nameWidthSetting(), 800);
+        QVERIFY(view.nameWidth() < 800);
+        QVERIFY(view.width() - view.nameWidth() >= 150);
+        view.resize(1400, 400);
+        QCOMPARE(view.nameWidth(), 800);
+        view.grab();
+
+        /* Ширина колонки входит в описание графика. */
+        PlotTab tab(&registry);
+
+        tab.view()->setNameWidth(345);
+
+        const PlotConfig config = tab.config();
+
+        QCOMPARE(config.nameWidth, 345);
+
+        PlotTab other(&registry);
+
+        other.applyConfig(config);
+        QCOMPARE(other.view()->nameWidthSetting(), 345);
+    }
+
+    void severalTracesAreSelectedAndMovedTogether()
+    {
+        ClockedRegistry registry;
+        WaveformView view(&registry);
+        const auto p = [](const char *name) { return QStringLiteral("d/g/%1").arg(QLatin1String(name)); };
+        const auto at = [&view](const int row, const int dy = 10) { return QPoint(40, view.traceRect(row).top() + dy); };
+
+        view.addSignals({p("a"), p("b"), p("c"), p("d"), p("e")});
+        view.resize(kNameWidth + 600, 500);
+        view.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+        /* Ctrl добавляет луч к выбранным. */
+        QTest::mouseClick(&view, Qt::LeftButton, Qt::NoModifier, at(0));
+        QCOMPARE(view.selectedTraces(), QVector<int>({0}));
+        QTest::mouseClick(&view, Qt::LeftButton, Qt::ControlModifier, at(2));
+        QCOMPARE(view.selectedTraces(), QVector<int>({0, 2}));
+        QCOMPARE(view.selectedTrace(), 2);
+
+        /* Shift выбирает подряд от последнего выбранного. */
+        QTest::mouseClick(&view, Qt::LeftButton, Qt::ShiftModifier, at(4));
+        QCOMPARE(view.selectedTraces(), QVector<int>({2, 3, 4}));
+
+        /* Ctrl по выбранному снимает его. */
+        QTest::mouseClick(&view, Qt::LeftButton, Qt::ControlModifier, at(3));
+        QCOMPARE(view.selectedTraces(), QVector<int>({2, 4}));
+
+        /* Взяли один из выбранных - едут оба, порядок между ними прежний. */
+        QSignalSpy changed(&view, &WaveformView::tracesChanged);
+        const QPoint to = at(0, 3);
+
+        QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, at(4));
+        sendMove(view, to, Qt::LeftButton);
+        QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier, to);
+        QCOMPARE(view.tracePaths(), QStringList({p("c"), p("e"), p("a"), p("b"), p("d")}));
+        QCOMPARE(view.selectedTraces(), QVector<int>({0, 1}));
+        QCOMPARE(view.selectedTrace(), 1);
+        QCOMPARE(changed.count(), 1);
+
+        /* Бросили на один из взятых - ничего не изменилось. */
+        QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, at(0));
+        sendMove(view, at(1, 20), Qt::LeftButton);
+        QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier, at(1, 20));
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(view.selectedTraces(), QVector<int>({0, 1}));
+
+        /* Вместе уходят и в группу - на заголовок. */
+        view.addGroup(QStringLiteral("G"));
+
+        const QPoint header(40, view.groupHeaderRect(QStringLiteral("G")).center().y());
+
+        QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, at(0));
+        sendMove(view, header, Qt::LeftButton);
+        QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier, header);
+        QCOMPARE(view.tracePaths(), QStringList({p("a"), p("b"), p("d"), p("c"), p("e")}));
+        QCOMPARE(view.traceGroup(3), QStringLiteral("G"));
+        QCOMPARE(view.traceGroup(4), QStringLiteral("G"));
+        QCOMPARE(view.selectedTraces(), QVector<int>({3, 4}));
+
+        /* Простой щелчок по одному из выбранных оставляет выбранным его одного. */
+        QTest::mouseClick(&view, Qt::LeftButton, Qt::NoModifier, at(3));
+        QCOMPARE(view.selectedTraces(), QVector<int>({3}));
+
+        /* Delete убирает все выбранные. */
+        QTest::mouseClick(&view, Qt::LeftButton, Qt::ControlModifier, at(0));
+        QCOMPARE(view.selectedTraces(), QVector<int>({0, 3}));
+        QTest::keyClick(&view, Qt::Key_Delete);
+        QCOMPARE(view.tracePaths(), QStringList({p("b"), p("d"), p("e")}));
+
+        /* Ctrl+A выбирает все лучи на экране; щелчок мимо лучей снимает выбор. */
+        QTest::keyClick(&view, Qt::Key_A, Qt::ControlModifier);
+        QCOMPARE(view.selectedTraces(), QVector<int>({0, 1, 2}));
+        QTest::mouseClick(&view, Qt::LeftButton, Qt::NoModifier, QPoint(40, view.height() - 40));
+        QCOMPARE(view.selectedTraces(), QVector<int>());
+        view.grab();
     }
 
     void enumAndBoolAutoStylesStayTheSame()

@@ -34,7 +34,10 @@ namespace um {
 namespace {
 
 constexpr int kRuler = 28;
-constexpr int kNameWidth = 280;
+constexpr int kMinNameWidth = 120;  // уже колонку имён не сделать
+constexpr int kMinPlotWidth = 150;  // столько остаётся графику при самой широкой колонке
+constexpr int kBorderGrip = 3;     // на столько пикселей от границы колонки её можно взять мышью
+constexpr int kDefaultNameWidth = 280;
 constexpr int kRowHeight = 28;
 constexpr int kAnalogRowHeight = 72;
 constexpr int kMinLabelPx = 110;
@@ -526,7 +529,7 @@ WaveformView::WaveformView(Registry *registry, QWidget *parent) : QWidget(parent
     connect(m_hscroll, &QScrollBar::actionTriggered, this, &WaveformView::onHScrollAction);
     connect(m_hscroll, &QScrollBar::sliderReleased, this, [this] { updateHScroll(); });
 
-    setMinimumSize(kNameWidth + 200, kRuler + 3 * kRowHeight + m_hscrollHeight);
+    setMinimumSize(kDefaultNameWidth + 200, kRuler + 3 * kRowHeight + m_hscrollHeight);
 
     connect(registry, &Registry::signalAdded, this, &WaveformView::resolve);
     connect(registry, &Registry::aboutToReset, this, &WaveformView::onAboutToReset);
@@ -656,6 +659,83 @@ bool WaveformView::rowVisible(const int row) const
     return top + rowHeight(m_traces[row]) > kRuler && top <= plotRect().bottom();
 }
 
+int WaveformView::nameWidth() const
+{
+    return qMax(kMinNameWidth, qMin(m_nameWidth, width() - m_scroll->width() - kMinPlotWidth));
+}
+
+void WaveformView::setNameWidth(const int width)
+{
+    const int bounded = qBound(kMinNameWidth, width, 4000);
+
+    if (bounded == m_nameWidth) {
+        return;
+    }
+
+    /* Левый край окна по времени остаётся на месте: меняется только то, сколько времени помещается. */
+    m_nameWidth = bounded;
+    updateScrollBar();
+    updateHScroll();
+    updateScale();
+    update();
+}
+
+bool WaveformView::nearNameBorder(const QPoint &pos) const
+{
+    return qAbs(pos.x() - nameWidth()) <= kBorderGrip;
+}
+
+bool WaveformView::isSelected(const int row) const
+{
+    return row >= 0 && row < m_traces.size() && (row == m_selected || m_selection.contains(m_traces[row].path));
+}
+
+void WaveformView::selectOnly(const int row)
+{
+    m_selected = (row >= 0 && row < m_traces.size()) ? row : -1;
+    m_selection.clear();
+
+    if (m_selected >= 0) {
+        m_selection.insert(m_traces[m_selected].path);
+    }
+}
+
+QVector<int> WaveformView::selectedTraces() const
+{
+    QVector<int> rows;
+
+    for (int row = 0; row < m_traces.size(); row++) {
+        if (isSelected(row) && rowShown(row)) {
+            rows.append(row);
+        }
+    }
+
+    return rows;
+}
+
+QVector<int> WaveformView::dragRows(const int row) const
+{
+    QVector<int> rows = isSelected(row) ? selectedTraces() : QVector<int>();
+
+    if (!rows.contains(row)) {
+        rows = {row};
+    }
+
+    return rows;
+}
+
+void WaveformView::removeSelected()
+{
+    const QVector<int> rows = selectedTraces();
+
+    for (int i = rows.size() - 1; i >= 0; i--) {
+        removeTrace(rows[i]);
+    }
+
+    selectOnly(m_selected);
+    update();
+}
+
 void WaveformView::addSignals(const QStringList &paths, int row)
 {
     if (row < 0 || row > m_traces.size()) {
@@ -663,6 +743,9 @@ void WaveformView::addSignals(const QStringList &paths, int row)
     }
 
     bool changed = false;
+
+    /* Луч, вставленный перед лучом группы, попадает в эту группу; вставленный в конец - вне групп. */
+    const QString group = (row < m_traces.size()) ? m_traces[row].group : QString();
 
     for (const QString &path : paths) {
         const bool present = std::any_of(m_traces.cbegin(), m_traces.cend(),
@@ -675,6 +758,7 @@ void WaveformView::addSignals(const QStringList &paths, int row)
         Trace trace;
 
         trace.path = path;
+        trace.group = group;
         trace.signal = m_registry->findSignal(path);
         trace.color = m_nextColor++;
 
@@ -690,7 +774,7 @@ void WaveformView::addSignals(const QStringList &paths, int row)
     if (changed) {
         /* Номера строк сдвинулись: взятый за имя луч уже не тот. */
         cancelRowDrag();
-        invalidateRows();
+        normalizeTraces();
         updateScrollBar();
         update();
         emit tracesChanged();
@@ -704,6 +788,7 @@ void WaveformView::removeTrace(const int row)
     }
 
     cancelRowDrag();
+    m_selection.remove(m_traces[row].path);
     m_traces.remove(row);
     invalidateRows();
 
@@ -737,7 +822,7 @@ void WaveformView::clearTraces()
     cancelRowDrag();
     m_traces.clear();
     invalidateRows();
-    m_selected = -1;
+    selectOnly(-1);
     updateScrollBar();
     update();
     emit tracesChanged();
@@ -766,6 +851,7 @@ QVector<TraceConfig> WaveformView::traceConfigs() const
         config.path = t.path;
         config.style = t.style;
         config.color = t.color;
+        config.group = t.group;
         configs.append(config);
     }
 
@@ -791,7 +877,12 @@ void WaveformView::setTraceConfigs(const QVector<TraceConfig> &configs)
         trace.path = config.path;
         trace.style = config.style;
         trace.color = config.color;
+        trace.group = config.group.trimmed();
         trace.signal = m_registry->findSignal(config.path);
+
+        if (!trace.group.isEmpty() && !m_userGroups.contains(trace.group)) {
+            m_userGroups.append(trace.group);
+        }
         nextColor = qMax(nextColor, config.color + 1);
         traces.append(trace);
     }
@@ -805,9 +896,9 @@ void WaveformView::setTraceConfigs(const QVector<TraceConfig> &configs)
 
     cancelRowDrag();
     m_traces = traces;
-    invalidateRows();
+    selectOnly(-1);
+    normalizeTraces();
     m_nextColor = nextColor;
-    m_selected = -1;
     updateScrollBar();
     update();
 
@@ -983,7 +1074,7 @@ bool WaveformView::cursor(const int index, TimeUs *time) const
 
 QRect WaveformView::plotRect() const
 {
-    return QRect(kNameWidth, kRuler, qMax(1, width() - kNameWidth - m_scroll->width()),
+    return QRect(nameWidth(), kRuler, qMax(1, width() - nameWidth() - m_scroll->width()),
                  qMax(1, height() - kRuler - m_hscrollHeight));
 }
 
@@ -1052,6 +1143,223 @@ QString WaveformView::deviceOf(const QString &path)
     return slash < 0 ? path : path.left(slash);
 }
 
+QString WaveformView::groupKey(const Trace &trace) const
+{
+    return m_grouped ? deviceOf(trace.path) : trace.group;
+}
+
+void WaveformView::normalizeTraces()
+{
+    const QString selected = (m_selected >= 0 && m_selected < m_traces.size()) ? m_traces[m_selected].path : QString();
+
+    /* У луча вне групп место -1: такие идут первыми. Сортировка устойчивая - порядок внутри группы прежний. */
+    std::stable_sort(m_traces.begin(), m_traces.end(), [this](const Trace &a, const Trace &b) {
+        return m_userGroups.indexOf(a.group) < m_userGroups.indexOf(b.group);
+    });
+
+    m_selected = -1;
+
+    for (int row = 0; row < m_traces.size() && !selected.isEmpty(); row++) {
+        /* Луч, ушедший в свёрнутую группу, выбранным не остаётся: его не видно. */
+        if (m_traces[row].path == selected && (m_grouped || !m_collapsed.contains(m_traces[row].group))) {
+            m_selected = row;
+        }
+    }
+
+    invalidateRows();
+}
+
+void WaveformView::groupsChanged()
+{
+    cancelRowDrag();
+    normalizeTraces();
+    updateScrollBar();
+    updateStatus();
+    update();
+    emit tracesChanged();
+}
+
+bool WaveformView::addGroup(const QString &name)
+{
+    const QString trimmed = name.trimmed();
+
+    if (trimmed.isEmpty() || m_userGroups.contains(trimmed)) {
+        return false;
+    }
+
+    m_userGroups.append(trimmed);
+    m_collapsed.remove(trimmed);
+    groupsChanged();
+
+    return true;
+}
+
+bool WaveformView::renameGroup(const QString &from, const QString &to)
+{
+    const QString trimmed = to.trimmed();
+    const int index = m_userGroups.indexOf(from);
+
+    if (index < 0 || trimmed.isEmpty() || (trimmed != from && m_userGroups.contains(trimmed))) {
+        return false;
+    }
+
+    if (trimmed == from) {
+        return true;
+    }
+
+    m_userGroups[index] = trimmed;
+
+    for (Trace &trace : m_traces) {
+        if (trace.group == from) {
+            trace.group = trimmed;
+        }
+    }
+
+    if (m_collapsed.remove(from)) {
+        m_collapsed.insert(trimmed);
+    }
+
+    groupsChanged();
+
+    return true;
+}
+
+void WaveformView::removeGroup(const QString &name, const bool withTraces)
+{
+    if (!m_userGroups.removeOne(name)) {
+        return;
+    }
+
+    for (int row = m_traces.size() - 1; row >= 0; row--) {
+        if (m_traces[row].group != name) {
+            continue;
+        }
+
+        if (withTraces) {
+            if (row == m_selected) {
+                m_selected = -1;
+            } else if (row < m_selected) {
+                m_selected--;
+            }
+
+            m_traces.remove(row);
+        } else {
+            m_traces[row].group.clear();
+        }
+    }
+
+    m_collapsed.remove(name);
+    groupsChanged();
+}
+
+void WaveformView::moveGroup(const QString &name, const int index)
+{
+    const int from = m_userGroups.indexOf(name);
+    const int to = qBound(0, index, m_userGroups.size() - 1);
+
+    if (from < 0 || from == to) {
+        return;
+    }
+
+    m_userGroups.move(from, to);
+    groupsChanged();
+}
+
+QString WaveformView::traceGroup(const int row) const
+{
+    return (row < 0 || row >= m_traces.size()) ? QString() : m_traces[row].group;
+}
+
+void WaveformView::setTraceGroup(const int row, const QString &group)
+{
+    const QString trimmed = group.trimmed();
+
+    if (row < 0 || row >= m_traces.size() || m_traces[row].group == trimmed) {
+        return;
+    }
+
+    setGroupOfPaths({m_traces[row].path}, trimmed);
+}
+
+void WaveformView::setGroupOfPaths(const QStringList &paths, const QString &group)
+{
+    const QString trimmed = group.trimmed();
+    const QString selected = (m_selected >= 0) ? m_traces[m_selected].path : QString();
+    QVector<Trace> moved;
+
+    if (!trimmed.isEmpty() && !m_userGroups.contains(trimmed)) {
+        m_userGroups.append(trimmed);
+    }
+
+    /* Лучи встают в конец новой группы (или в конец лучей вне групп), в прежнем порядке между собой. */
+    for (int row = 0; row < m_traces.size();) {
+        if (paths.contains(m_traces[row].path) && m_traces[row].group != trimmed) {
+            moved.append(m_traces[row]);
+            moved.last().group = trimmed;
+            m_traces.remove(row);
+        } else {
+            row++;
+        }
+    }
+
+    m_traces += moved;
+    m_selected = -1;
+
+    for (int row = 0; row < m_traces.size() && !selected.isEmpty(); row++) {
+        if (m_traces[row].path == selected) {
+            m_selected = row;
+        }
+    }
+
+    groupsChanged();
+}
+
+QVector<GroupConfig> WaveformView::groupConfigs() const
+{
+    QVector<GroupConfig> configs;
+
+    for (const QString &name : m_userGroups) {
+        GroupConfig config;
+
+        config.name = name;
+        config.collapsed = m_collapsed.contains(name);
+        configs.append(config);
+    }
+
+    return configs;
+}
+
+void WaveformView::setGroupConfigs(const QVector<GroupConfig> &groups)
+{
+    for (const QString &name : qAsConst(m_userGroups)) {
+        m_collapsed.remove(name);
+    }
+
+    m_userGroups.clear();
+
+    for (const GroupConfig &config : groups) {
+        const QString name = config.name.trimmed();
+
+        if (name.isEmpty() || m_userGroups.contains(name)) {
+            continue;
+        }
+
+        m_userGroups.append(name);
+
+        if (config.collapsed) {
+            m_collapsed.insert(name);
+        }
+    }
+
+    for (Trace &trace : m_traces) {
+        if (!m_userGroups.contains(trace.group)) {
+            trace.group.clear();
+        }
+    }
+
+    groupsChanged();
+}
+
 void WaveformView::invalidateRows()
 {
     m_itemsDirty = true;
@@ -1091,28 +1399,36 @@ const QVector<WaveformView::RowItem> &WaveformView::rowItems() const
         m_items.append(item);
     };
 
-    if (!m_grouped) {
-        for (int row = 0; row < m_traces.size(); row++) {
-            addTrace(row);
-        }
-
-        return m_items;
-    }
-
-    /* Группы - в порядке первого луча устройства, лучи внутри - в порядке списка: список остаётся прежним. */
     QVector<QVector<int>> members;
 
-    for (int row = 0; row < m_traces.size(); row++) {
-        const QString device = deviceOf(m_traces[row].path);
-        int group = m_groupNames.indexOf(device);
+    if (!m_grouped) {
+        /* Свои группы: сверху лучи вне групп, ниже группы в заданном порядке, пустые тоже. */
+        m_groupNames = m_userGroups;
+        members.resize(m_groupNames.size());
 
-        if (group < 0) {
-            group = m_groupNames.size();
-            m_groupNames.append(device);
-            members.append(QVector<int>());
+        for (int row = 0; row < m_traces.size(); row++) {
+            const int group = m_traces[row].group.isEmpty() ? -1 : m_groupNames.indexOf(m_traces[row].group);
+
+            if (group < 0) {
+                addTrace(row);
+            } else {
+                members[group].append(row);
+            }
         }
+    } else {
+        /* Группы - в порядке первого луча устройства, лучи внутри - в порядке списка: список остаётся прежним. */
+        for (int row = 0; row < m_traces.size(); row++) {
+            const QString device = deviceOf(m_traces[row].path);
+            int group = m_groupNames.indexOf(device);
 
-        members[group].append(row);
+            if (group < 0) {
+                group = m_groupNames.size();
+                m_groupNames.append(device);
+                members.append(QVector<int>());
+            }
+
+            members[group].append(row);
+        }
     }
 
     for (int group = 0; group < m_groupNames.size(); group++) {
@@ -1223,10 +1539,6 @@ QRect WaveformView::traceRect(const int row) const
 
 QRect WaveformView::groupHeaderRect(const QString &device) const
 {
-    if (!m_grouped) {
-        return QRect();
-    }
-
     for (const RowItem &item : rowItems()) {
         if (item.group >= 0 && m_groupNames[item.group] == device) {
             return QRect(0, kRuler - m_scroll->value() + item.top, width(), item.height);
@@ -1262,7 +1574,7 @@ void WaveformView::setGroupCollapsed(const QString &device, const bool collapsed
         m_collapsed.insert(device);
 
         /* Выбранный луч скрылся: Delete не должен убирать то, чего не видно. */
-        if (m_selected >= 0 && m_grouped && deviceOf(m_traces[m_selected].path) == device) {
+        if (m_selected >= 0 && groupKey(m_traces[m_selected]) == device) {
             m_selected = -1;
         }
     } else {
@@ -1284,7 +1596,7 @@ void WaveformView::updateScrollBar()
     m_scroll->setRange(0, qMax(0, contentHeight() - page));
 
     /* Полоса по времени стоит под графиком и вертикальную не задевает. */
-    m_hscroll->setGeometry(kNameWidth, qMax(0, height() - m_hscrollHeight), qMax(1, width() - kNameWidth - w),
+    m_hscroll->setGeometry(nameWidth(), qMax(0, height() - m_hscrollHeight), qMax(1, width() - nameWidth() - w),
                            m_hscrollHeight);
 }
 
@@ -1690,7 +2002,7 @@ void WaveformView::paintEvent(QPaintEvent *)
     const QVector<Flag> flags = bookmarkFlags();
 
     p.fillRect(rect(), c.background);
-    p.fillRect(0, kRuler, kNameWidth, height() - kRuler, c.panel);
+    p.fillRect(0, kRuler, nameWidth(), height() - kRuler, c.panel);
 
     drawRuler(p, plot, flags);
 
@@ -1722,11 +2034,24 @@ void WaveformView::paintEvent(QPaintEvent *)
     drawCursors(p, plot, flags);
 
     p.setPen(c.grid);
-    p.drawLine(kNameWidth - 1, 0, kNameWidth - 1, height());
+    p.drawLine(nameWidth() - 1, 0, nameWidth() - 1, height());
     p.drawLine(0, kRuler - 1, width(), kRuler - 1);
 
     /* Место, куда встанет перетаскиваемый луч: линия между лучами во всю ширину. */
-    if (m_rowDragActive && m_rowDropIndex >= 0) {
+    if (m_rowDragActive && !m_grouped) {
+        /* Рамка вокруг заголовка, на который бросают, или линия там, куда встанет луч. */
+        if (m_dropHeader >= 0 && m_dropHeader < m_groupNames.size()) {
+            const QRect header = groupHeaderRect(m_groupNames[m_dropHeader]);
+
+            p.setPen(QPen(c.dropLine, 2));
+            p.setBrush(Qt::NoBrush);
+            p.drawRect(header.adjusted(1, 1, -(width() - plot.right()), -2));
+        } else if (m_dropLineY >= 0) {
+            const int y = qBound(kRuler, m_dropLineY, plot.bottom());
+
+            p.fillRect(0, y - 1, plot.right() + 1, 3, c.dropLine);
+        }
+    } else if (m_rowDragActive && m_rowDropIndex >= 0) {
         const int y = qBound(kRuler, insertionY(m_rowDropIndex), plot.bottom());
 
         p.fillRect(0, y - 1, plot.right() + 1, 3, c.dropLine);
@@ -1763,12 +2088,12 @@ void WaveformView::drawRuler(QPainter &p, const QRect &plot, const QVector<Flag>
 
     if (m_wallClock && !wallActive()) {
         /* Реальное время выбрано, но начала захвата по часам ПК нет: шкала от начала, и это сказано прямо. */
-        p.drawText(QRect(8, 1, kNameWidth - 16, 13), Qt::AlignVCenter | Qt::AlignLeft, title);
+        p.drawText(QRect(8, 1, nameWidth() - 16, 13), Qt::AlignVCenter | Qt::AlignLeft, title);
         p.setPen(c.restart);
-        p.drawText(QRect(8, 14, kNameWidth - 16, 13), Qt::AlignVCenter | Qt::AlignLeft,
+        p.drawText(QRect(8, 14, nameWidth() - 16, 13), Qt::AlignVCenter | Qt::AlignLeft,
                    QStringLiteral("реальное время неизвестно"));
     } else {
-        p.drawText(QRect(8, 0, kNameWidth - 16, kRuler), Qt::AlignVCenter | Qt::AlignLeft, title);
+        p.drawText(QRect(8, 0, nameWidth() - 16, kRuler), Qt::AlignVCenter | Qt::AlignLeft, title);
     }
 
     const RulerScale scale = rulerScale();
@@ -1892,8 +2217,8 @@ void WaveformView::drawRow(QPainter &p, const int row, const QRect &plot, const 
     QString valueText;
     QString scaleText;
 
-    if (row == m_selected) {
-        p.fillRect(0, top, kNameWidth, h, c.selected);
+    if (isSelected(row)) {
+        p.fillRect(0, top, nameWidth(), h, c.selected);
     }
 
     if (trace.signal >= 0) {
@@ -1961,13 +2286,13 @@ void WaveformView::drawRow(QPainter &p, const int row, const QRect &plot, const 
     if (measuring) {
         line1 = measureLine1(trace);
         line2 = measureLine2(trace);
-        valueWidth = qMin(qMax(sfm.horizontalAdvance(line1), sfm.horizontalAdvance(line2)), kNameWidth * 3 / 5);
+        valueWidth = qMin(qMax(sfm.horizontalAdvance(line1), sfm.horizontalAdvance(line2)), nameWidth() * 3 / 5);
     } else {
-        valueWidth = qMin(fm.horizontalAdvance(valueText), kNameWidth / 2);
+        valueWidth = qMin(fm.horizontalAdvance(valueText), nameWidth() / 2);
     }
 
-    const QRect nameRect(8, top, kNameWidth - 24 - valueWidth, kRowHeight);
-    const QRect valueRect(kNameWidth - 8 - valueWidth, top, valueWidth, kRowHeight);
+    const QRect nameRect(8, top, nameWidth() - 24 - valueWidth, kRowHeight);
+    const QRect valueRect(nameWidth() - 8 - valueWidth, top, valueWidth, kRowHeight);
     const bool shortName = shortNames();
 
     /* Имя меняется редко, а укорачивание - та же раскладка текста: пересчитываем, только если сменилась ширина или вид. */
@@ -2010,7 +2335,7 @@ void WaveformView::drawRow(QPainter &p, const int row, const QRect &plot, const 
 
     if (!scaleText.isEmpty()) {
         p.setPen(c.dim);
-        p.drawText(8, top + kRowHeight - 4 + fm.ascent(), fm.elidedText(scaleText, Qt::ElideRight, kNameWidth - 16));
+        p.drawText(8, top + kRowHeight - 4 + fm.ascent(), fm.elidedText(scaleText, Qt::ElideRight, nameWidth() - 16));
     }
 
     p.setPen(c.grid);
@@ -2027,7 +2352,7 @@ void WaveformView::drawHeader(QPainter &p, const RowItem &item, const QRect &plo
     int count = 0;
 
     for (const Trace &trace : m_traces) {
-        if (deviceOf(trace.path) == device) {
+        if (groupKey(trace) == device) {
             count++;
         }
     }
@@ -2061,7 +2386,7 @@ void WaveformView::drawHeader(QPainter &p, const RowItem &item, const QRect &plo
     p.setPen(c.text);
 
     const QFontMetrics bfm(bold);
-    const QRect nameRect(24, top, kNameWidth - 32, item.height);
+    const QRect nameRect(24, top, nameWidth() - 32, item.height);
     const QString name = bfm.elidedText(device, Qt::ElideRight, nameRect.width() - fm.horizontalAdvance(QStringLiteral(" (999)")));
 
     drawTextLine(p, bfm, nameRect, name);
@@ -2522,7 +2847,7 @@ void WaveformView::wheelEvent(QWheelEvent *event)
         return;
     }
 
-    if (pos.x() < kNameWidth) {
+    if (pos.x() < nameWidth()) {
         m_scroll->setValue(m_scroll->value() - delta / 2);
         return;
     }
@@ -2600,26 +2925,111 @@ void WaveformView::mousePressEvent(QMouseEvent *event)
         setHint(QString());
     }
 
-    if (pos.x() < kNameWidth) {
+    /* Граница между именами и графиком: за неё колонку имён делают шире или уже. */
+    if (event->button() == Qt::LeftButton && nearNameBorder(pos)) {
+        cancelDrags();
+        m_resizeNames = true;
+        setCursor(Qt::SplitHCursor);
+        return;
+    }
+
+    if (pos.x() < nameWidth()) {
         const int header = (row < 0) ? headerAt(pos.y()) : -1;
 
         /* Щелчок по заголовку группы сворачивает или разворачивает её. */
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        const QPoint globalPos = event->globalPosition().toPoint();
+#else
+        const QPoint globalPos = event->globalPos();
+#endif
+
         if (header >= 0) {
             if (event->button() == Qt::LeftButton) {
                 const QString device = m_groupNames[header];
 
                 setGroupCollapsed(device, !m_collapsed.contains(device));
+            } else if (event->button() == Qt::RightButton && !m_grouped) {
+                cancelDrags();
+                showGroupMenu(header, globalPos);
             }
 
             return;
         }
 
-        m_selected = row;
+        const Qt::KeyboardModifiers mods = event->modifiers();
+        const bool left = (event->button() == Qt::LeftButton);
+
+        m_collapseOnRelease = false;
+
+        if (row < 0) {
+            selectOnly(-1);
+        } else if (left && (mods & Qt::ShiftModifier) && m_selected >= 0) {
+            /* Shift: все лучи на экране от выбранного до этого; выбранный остаётся точкой отсчёта. */
+            QVector<int> shown;
+
+            for (const RowItem &item : rowItems()) {
+                if (item.trace >= 0) {
+                    shown.append(item.trace);
+                }
+            }
+
+            const int a = shown.indexOf(m_selected);
+            const int b = shown.indexOf(row);
+
+            if (a < 0 || b < 0) {
+                selectOnly(row);
+            } else {
+                m_selection.clear();
+
+                for (int i = qMin(a, b); i <= qMax(a, b); i++) {
+                    m_selection.insert(m_traces[shown[i]].path);
+                }
+            }
+        } else if (left && (mods & Qt::ControlModifier)) {
+            /* Ctrl: луч добавляется к выбранным или уходит из них. */
+            const QString path = m_traces[row].path;
+
+            if (isSelected(row)) {
+                m_selection.remove(path);
+
+                if (m_selected == row) {
+                    m_selected = -1;
+
+                    const QVector<int> rest = selectedTraces();
+
+                    m_selected = rest.isEmpty() ? -1 : rest.first();
+                }
+            } else {
+                if (m_selected >= 0) {
+                    m_selection.insert(m_traces[m_selected].path);
+                }
+
+                m_selection.insert(path);
+                m_selected = row;
+            }
+        } else if (isSelected(row) && selectedTraces().size() > 1) {
+            /* Нажали на один из нескольких выбранных: их можно тащить вместе. Остальные снимутся, если это был щелчок. */
+            m_selected = row;
+            m_collapseOnRelease = left;
+        } else {
+            selectOnly(row);
+        }
+
         updateStatus();
         update();
 
-        /* Нажатие только выбирает луч; взят он будет, когда указатель уйдёт по вертикали. */
-        if (event->button() == Qt::LeftButton && row >= 0) {
+        /* Правая кнопка по пустому месту колонки имён: здесь заводят группу. */
+        if (event->button() == Qt::RightButton && row < 0 && pos.y() >= kRuler && !m_grouped) {
+            QMenu menu(this);
+
+            cancelDrags();
+            menu.addAction(QStringLiteral("Новая группа…"), this, [this] { promptNewGroup({}); });
+            menu.exec(globalPos);
+            return;
+        }
+
+        /* Нажатие только выбирает луч; взят он будет, когда указатель уйдёт по вертикали. С Ctrl и Shift - только выбор. */
+        if (left && row >= 0 && !(mods & (Qt::ControlModifier | Qt::ShiftModifier))) {
             m_rowDrag = row;
             m_rowDragActive = false;
             m_rowDragPressY = pos.y();
@@ -2714,8 +3124,14 @@ void WaveformView::mouseMoveEvent(QMouseEvent *event)
     if ((m_dragging && !(event->buttons() & Qt::LeftButton))
         || (m_dragCursor >= 0 && !(event->buttons() & m_dragCursorButton))
         || (m_rowDrag >= 0 && !(event->buttons() & Qt::LeftButton))
+        || (m_resizeNames && !(event->buttons() & Qt::LeftButton))
         || (m_selecting && !(event->buttons() & Qt::LeftButton))) {
         cancelDrags();
+    }
+
+    if (m_resizeNames) {
+        setNameWidth(pos.x());
+        return;
     }
 
     if (m_selecting) {
@@ -2769,7 +3185,7 @@ void WaveformView::mouseMoveEvent(QMouseEvent *event)
         }
     }
 
-    m_hover = pos.x() >= kNameWidth && pos.x() < width() - m_scroll->width();
+    m_hover = pos.x() >= nameWidth() && pos.x() < width() - m_scroll->width();
     m_hoverX = pos.x();
     m_hoverY = pos.y();
 
@@ -2779,7 +3195,14 @@ void WaveformView::mouseMoveEvent(QMouseEvent *event)
         m_hoverTime = (m_dragging || m_dragCursor >= 0 || !snap) ? t : snapToEdge(t);
     }
 
-    setResizeCursor(m_dragCursor >= 0 || (!m_dragging && !m_selecting && cursorAt(pos) >= 0));
+    /* У границы колонки имён указатель показывает, что её можно тянуть. */
+    if (!m_dragging && !m_selecting && m_dragCursor < 0 && m_rowDrag < 0 && nearNameBorder(pos)) {
+        if (QWidget::cursor().shape() != Qt::SplitHCursor) {
+            setCursor(Qt::SplitHCursor);
+        }
+    } else if (m_rowDrag < 0) {
+        setResizeCursor(m_dragCursor >= 0 || (!m_dragging && !m_selecting && cursorAt(pos) >= 0));
+    }
     updateStatus();
     update();
 }
@@ -2791,14 +3214,33 @@ void WaveformView::mouseReleaseEvent(QMouseEvent *event)
         return;
     }
 
+    if (m_resizeNames && event->button() == Qt::LeftButton) {
+        m_resizeNames = false;
+
+        if (!nearNameBorder(eventPos(event))) {
+            unsetCursor();
+        }
+
+        return;
+    }
+
     if (m_rowDrag >= 0 && event->button() == Qt::LeftButton) {
         /* Отпускание без движения - обычный щелчок: луч уже выбран нажатием. */
         if (m_rowDragActive) {
             moveRowDrag(eventPos(event).y());
             finishRowDrag();
         } else {
+            /* Щёлкнули по одному из нескольких выбранных и никуда не повели: выбранным остаётся он один. */
+            if (m_collapseOnRelease) {
+                selectOnly(m_rowDrag);
+                updateStatus();
+                update();
+            }
+
             cancelRowDrag();
         }
+
+        m_collapseOnRelease = false;
 
         return;
     }
@@ -2817,7 +3259,7 @@ void WaveformView::mouseReleaseEvent(QMouseEvent *event)
     m_dragging = false;
 
     if (!m_dragMoved) {
-        m_selected = rowAt(eventPos(event).y());
+        selectOnly(rowAt(eventPos(event).y()));
         update();
     }
 }
@@ -2833,6 +3275,12 @@ void WaveformView::cancelDrags()
     m_dragMoved = false;
     m_dragCursor = -1;
     m_dragCursorButton = Qt::NoButton;
+
+    if (m_resizeNames) {
+        m_resizeNames = false;
+        unsetCursor();
+    }
+
     cancelRowDrag();
 }
 
@@ -2886,6 +3334,36 @@ void WaveformView::moveRowDrag(const int y)
 
     m_rowDragY = y;
     m_rowDropIndex = insertionAt(y);
+    m_dropHeader = -1;
+    m_dropRef = -1;
+    m_dropUngroup = false;
+    m_dropLineY = -1;
+
+    if (!m_grouped) {
+        const QVector<RowItem> &items = rowItems();
+        const int header = headerAt(y);
+        const int row = rowAt(y);
+        const int bottom = kRuler - m_scroll->value() + contentHeight();
+
+        if (header >= 0) {
+            m_dropHeader = header;
+        } else if (row >= 0) {
+            const int top = rowTop(row);
+            const int h = rowHeight(m_traces[row]);
+
+            m_dropRef = row;
+            m_dropAfter = (y >= top + h / 2);
+            m_dropLineY = m_dropAfter ? top + h : top;
+        } else if (y >= bottom) {
+            m_dropUngroup = true;
+            m_dropLineY = bottom;
+        } else if (!items.isEmpty() && items.first().trace >= 0 && y < rowTop(items.first().trace)) {
+            /* Выше первого луча (над шкалой): в самое начало списка. */
+            m_dropRef = items.first().trace;
+            m_dropAfter = false;
+            m_dropLineY = rowTop(m_dropRef);
+        }
+    }
 
     /* Указатель у верхнего или нижнего края списка: список едет сам, пока его там держат. */
     const bool nearEdge = (y < plot.top() + kAutoScrollZone && m_scroll->value() > m_scroll->minimum())
@@ -2922,8 +3400,82 @@ void WaveformView::autoScrollRows()
     moveRowDrag(m_rowDragY);
 }
 
+void WaveformView::finishGroupDrop()
+{
+    const int dragged = m_rowDrag;
+    const int header = m_dropHeader;
+    const int ref = m_dropRef;
+    const bool after = m_dropAfter;
+    const bool ungroup = m_dropUngroup;
+
+    /* Едут все выбранные лучи, если взят один из них; между собой они остаются в прежнем порядке. */
+    const QVector<int> rows = (dragged >= 0 && dragged < m_traces.size()) ? dragRows(dragged) : QVector<int>();
+
+    cancelRowDrag();
+
+    if (rows.isEmpty()) {
+        return;
+    }
+
+    QString group;
+    QString refPath;
+
+    if (header >= 0 && header < m_userGroups.size()) {
+        group = m_userGroups[header];
+    } else if (ungroup) {
+        group.clear();
+    } else if (ref >= 0 && ref < m_traces.size() && !rows.contains(ref)) {
+        group = m_traces[ref].group;
+        refPath = m_traces[ref].path;
+    } else {
+        return;
+    }
+
+    const QVector<TraceConfig> before = traceConfigs();
+    const QString pressed = m_traces[dragged].path;
+    QVector<Trace> moved;
+
+    for (int i = rows.size() - 1; i >= 0; i--) {
+        moved.prepend(m_traces[rows[i]]);
+        moved.first().group = group;
+        m_traces.remove(rows[i]);
+    }
+
+    int insert = m_traces.size();
+
+    for (int row = 0; row < m_traces.size() && !refPath.isEmpty(); row++) {
+        if (m_traces[row].path == refPath) {
+            insert = after ? row + 1 : row;
+        }
+    }
+
+    for (int i = 0; i < moved.size(); i++) {
+        m_traces.insert(insert + i, moved[i]);
+
+        if (moved[i].path == pressed) {
+            m_selected = insert + i;
+        }
+    }
+
+    /* Свёрнутая группа принимает лучи, не раскрываясь: выбранными они тогда не остаются (см. normalizeTraces). */
+    normalizeTraces();
+    updateScrollBar();
+    updateStatus();
+    update();
+
+    /* Бросили туда же, где лучи стояли: ничего не изменилось. */
+    if (!(traceConfigs() == before)) {
+        emit tracesChanged();
+    }
+}
+
 void WaveformView::finishRowDrag()
 {
+    if (!m_grouped) {
+        finishGroupDrop();
+        return;
+    }
+
     const QVector<int> rows = dragCandidates();
     const int dragged = m_rowDrag;
     const int from = rows.indexOf(dragged);
@@ -2976,6 +3528,10 @@ void WaveformView::cancelRowDrag()
     m_rowDrag = -1;
     m_rowDragActive = false;
     m_rowDropIndex = -1;
+    m_dropHeader = -1;
+    m_dropRef = -1;
+    m_dropUngroup = false;
+    m_dropLineY = -1;
     m_autoScroll->stop();
 
     if (wasActive) {
@@ -3014,7 +3570,26 @@ void WaveformView::keyPressEvent(QKeyEvent *event)
     }
 
     if (event->key() == Qt::Key_Delete && m_selected >= 0) {
-        removeTrace(m_selected);
+        removeSelected();
+        return;
+    }
+
+    /* Ctrl+A: выбрать все лучи на экране. */
+    if (event->key() == Qt::Key_A && (event->modifiers() & Qt::ControlModifier) && !m_traces.isEmpty()) {
+        m_selection.clear();
+
+        for (const RowItem &item : rowItems()) {
+            if (item.trace >= 0) {
+                m_selection.insert(m_traces[item.trace].path);
+
+                if (m_selected < 0) {
+                    m_selected = item.trace;
+                }
+            }
+        }
+
+        updateStatus();
+        update();
         return;
     }
 
@@ -3052,7 +3627,7 @@ void WaveformView::mouseDoubleClickEvent(QMouseEvent *event)
     const QPoint pos = eventPos(event);
 
     /* Двойной щелчок по шкале - закладка. Первое нажатие поставило туда X1: возвращаем его. */
-    if (event->button() == Qt::LeftButton && pos.y() < kRuler && pos.x() >= kNameWidth && pos.x() <= plotRect().right()) {
+    if (event->button() == Qt::LeftButton && pos.y() < kRuler && pos.x() >= nameWidth() && pos.x() <= plotRect().right()) {
         const TimeUs t = xToTime(pos.x());
         const TimeUs at = (event->modifiers() & Qt::AltModifier) ? t : snapToEdge(t);
 
@@ -3081,7 +3656,7 @@ bool WaveformView::event(QEvent *event)
     const QPoint pos = help->pos();
     QString text;
 
-    if (pos.x() < kNameWidth && pos.y() >= kRuler) {
+    if (pos.x() < nameWidth() && pos.y() >= kRuler) {
         const int row = rowAt(pos.y());
         const int header = (row < 0) ? headerAt(pos.y()) : -1;
 
@@ -3095,6 +3670,10 @@ bool WaveformView::event(QEvent *event)
             }
         } else if (header >= 0) {
             text = QStringLiteral("%1\nЩелчок сворачивает или разворачивает группу").arg(m_groupNames[header]);
+
+            if (!m_grouped) {
+                text += QStringLiteral("\nПравая кнопка - меню группы; луч можно бросить на заголовок");
+            }
         }
     } else if (pos.y() < kRuler) {
         const int flag = flagAt(pos);
@@ -3140,10 +3719,10 @@ void WaveformView::showTraceMenu(const int row, const QPoint &globalPos)
 
     /* Сосед сверху и снизу - по экрану: при группировке это ближайший луч того же устройства. */
     const auto neighbour = [this, row](const int step) {
-        const QString device = deviceOf(m_traces[row].path);
+        const QString key = groupKey(m_traces[row]);
 
         for (int i = row + step; i >= 0 && i < m_traces.size(); i += step) {
-            if (!m_grouped || deviceOf(m_traces[i].path) == device) {
+            if (groupKey(m_traces[i]) == key) {
                 return i;
             }
         }
@@ -3174,10 +3753,105 @@ void WaveformView::showTraceMenu(const int row, const QPoint &globalPos)
     up->setEnabled(above >= 0);
     down->setEnabled(below >= 0);
 
+    /* Своя группа луча. При группировке по устройствам свои группы не показаны - меню выключено. */
+    QMenu *groupMenu = menu.addMenu(QStringLiteral("Группа"));
+
+    groupMenu->setEnabled(!m_grouped);
+    /* Меню открыто на одном из нескольких выбранных лучей: группа и «Убрать» относятся ко всем выбранным. */
+    QStringList targets;
+
+    for (const int r : dragRows(row)) {
+        targets.append(m_traces[r].path);
+    }
+
+    groupMenu->addAction(QStringLiteral("Новая группа…"), this, [this, targets] { promptNewGroup(targets); });
+    groupMenu->addSeparator();
+
+    const auto addGroupChoice = [&](const QString &text, const QString &group) {
+        QAction *action = groupMenu->addAction(text, this, [this, targets, group] { setGroupOfPaths(targets, group); });
+
+        action->setCheckable(true);
+        action->setChecked(m_traces[row].group == group);
+    };
+
+    addGroupChoice(QStringLiteral("Без группы"), QString());
+
+    for (const QString &group : qAsConst(m_userGroups)) {
+        addGroupChoice(group, group);
+    }
+
     menu.addSeparator();
-    menu.addAction(QStringLiteral("Убрать"), this, [this, row] { removeTrace(row); });
+    if (targets.size() > 1) {
+        menu.addAction(QStringLiteral("Убрать выбранные (%1)").arg(targets.size()), this, [this] { removeSelected(); });
+    } else {
+        menu.addAction(QStringLiteral("Убрать"), this, [this, row] { removeTrace(row); });
+    }
     menu.addAction(QStringLiteral("Убрать все"), this, [this] { clearTraces(); });
 
+    menu.exec(globalPos);
+}
+
+void WaveformView::promptNewGroup(const QStringList &paths)
+{
+    /* Имя по умолчанию - первое свободное "Группа N". */
+    QString suggested;
+
+    for (int n = 1; suggested.isEmpty(); n++) {
+        const QString name = QStringLiteral("Группа %1").arg(n);
+
+        if (!m_userGroups.contains(name)) {
+            suggested = name;
+        }
+    }
+
+    bool ok = false;
+    const QString name = QInputDialog::getText(this, QStringLiteral("Новая группа"), QStringLiteral("Название группы:"),
+                                               QLineEdit::Normal, suggested, &ok)
+                             .trimmed();
+
+    if (!ok || name.isEmpty()) {
+        return;
+    }
+
+    /* Имя уже занято - луч просто уходит в эту группу. */
+    addGroup(name);
+
+    /* Пока диалог был открыт, список лучей мог измениться: лучи ищутся заново по путям. */
+    if (!paths.isEmpty()) {
+        setGroupOfPaths(paths, name);
+    }
+}
+
+void WaveformView::showGroupMenu(const int group, const QPoint &globalPos)
+{
+    if (group < 0 || group >= m_userGroups.size()) {
+        return;
+    }
+
+    const QString name = m_userGroups[group];
+    QMenu menu(this);
+
+    menu.addAction(QStringLiteral("Переименовать…"), this, [this, name] {
+        bool ok = false;
+        const QString to = QInputDialog::getText(this, QStringLiteral("Группа"), QStringLiteral("Название группы:"),
+                                                 QLineEdit::Normal, name, &ok);
+
+        if (ok && !renameGroup(name, to)) {
+            setHint(QStringLiteral("Группа не переименована: имя пустое или уже занято"));
+        }
+    });
+
+    QAction *up = menu.addAction(QStringLiteral("Выше"), this, [this, name, group] { moveGroup(name, group - 1); });
+    QAction *down = menu.addAction(QStringLiteral("Ниже"), this, [this, name, group] { moveGroup(name, group + 1); });
+
+    up->setEnabled(group > 0);
+    down->setEnabled(group + 1 < m_userGroups.size());
+
+    menu.addSeparator();
+    menu.addAction(QStringLiteral("Новая группа…"), this, [this] { promptNewGroup({}); });
+    menu.addSeparator();
+    menu.addAction(QStringLiteral("Расформировать (лучи останутся)"), this, [this, name] { removeGroup(name); });
+    menu.addAction(QStringLiteral("Убрать вместе с лучами"), this, [this, name] { removeGroup(name, true); });
     menu.exec(globalPos);
 }
 
@@ -3699,8 +4373,14 @@ QString WaveformView::helpText()
         "  двойной щелчок - закладка; правая кнопка по флажку - переименовать или удалить.\n"
         "Колонка имён:\n"
         "  щелчок - выбрать луч, протяжка по вертикали - переставить;\n"
+        "  Ctrl + щелчок - добавить луч к выбранным или убрать, Shift + щелчок - выбрать подряд, Ctrl+A - все;\n"
+        "  выбранные лучи переставляются, уходят в группу и убираются (Delete) вместе;\n"
+        "  граница между именами и графиком тянется мышью - колонка имён шире или уже;\n"
         "  правая кнопка - меню луча: вид, порядок, «Найти значение…», убрать;\n"
         "  щелчок по заголовку группы - свернуть или развернуть;\n"
+        "  свои группы: правая кнопка по лучу - «Группа», по пустому месту - «Новая группа…»;\n"
+        "  луч, брошенный на заголовок группы, уходит в неё; брошенный ниже всего списка - выходит из группы;\n"
+        "  правая кнопка по заголовку своей группы - переименовать, передвинуть, расформировать;\n"
         "  колесо - прокрутка списка.\n"
         "Клавиши (фокус на графике):\n"
         "  → / ← - X1 на следующую / предыдущую смену значения выбранного луча;\n"

@@ -99,6 +99,50 @@ private slots:
         QVERIFY(out == ws);
     }
 
+    void groupsRoundTripAndTolerateHandEdits()
+    {
+        Workspace ws = sample();
+
+        QVERIFY(!ws.plots.isEmpty() && !ws.plots[0].traces.isEmpty());
+        ws.plots[0].groups = {GroupConfig{QStringLiteral("Канал К"), true}, GroupConfig{QStringLiteral("пустая"), false}};
+        ws.plots[0].traces[0].group = QStringLiteral("Канал К");
+        ws.plots[0].nameWidth = 345;
+
+        Workspace out;
+        QString error;
+
+        QVERIFY2(Workspace::fromJson(ws.toJson(), out, &error), qPrintable(error));
+        QVERIFY(out == ws);
+
+        /* Без групп ключа "groups" в файле нет, а у луча вне групп нет ключа "group". */
+        const QJsonObject plain = sample().toJson().value(QStringLiteral("plots")).toArray().at(0).toObject();
+
+        QVERIFY(!plain.contains(QStringLiteral("groups")));
+        QVERIFY(!plain.value(QStringLiteral("traces")).toArray().at(0).toObject().contains(QStringLiteral("group")));
+
+        /* Группа названа только у луча, а в списке повтор и пустое имя: файл всё равно читается. */
+        QJsonObject json = ws.toJson();
+        QJsonArray plots = json.value(QStringLiteral("plots")).toArray();
+        QJsonObject plot = plots.at(0).toObject();
+        QJsonArray traces = plot.value(QStringLiteral("traces")).toArray();
+        QJsonObject trace = traces.at(0).toObject();
+        QJsonArray groups = plot.value(QStringLiteral("groups")).toArray();
+
+        trace.insert(QStringLiteral("group"), QStringLiteral("новая"));
+        traces.replace(0, trace);
+        groups.append(QJsonObject{{QStringLiteral("name"), QStringLiteral("пустая")}});
+        groups.append(QJsonObject{{QStringLiteral("name"), QStringLiteral("  ")}});
+        plot.insert(QStringLiteral("traces"), traces);
+        plot.insert(QStringLiteral("groups"), groups);
+        plots.replace(0, plot);
+        json.insert(QStringLiteral("plots"), plots);
+
+        QVERIFY2(Workspace::fromJson(json, out, &error), qPrintable(error));
+        QCOMPARE(out.plots[0].groups.size(), 3);
+        QCOMPARE(out.plots[0].groups[2].name, QStringLiteral("новая"));
+        QCOMPARE(out.plots[0].traces[0].group, QStringLiteral("новая"));
+    }
+
     void windowObjectOnlyWhenNotEmpty()
     {
         Workspace ws = sample();

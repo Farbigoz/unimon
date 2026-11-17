@@ -21,9 +21,14 @@
  *         "timeMode": "device",           // "device" | "pc"
  *         "axis": "elapsed",              // "elapsed" - от начала захвата | "wall" - реальное время
  *         "spanUs": 10000000,             // ширина окна по времени, мкс
+ *         "nameWidth": 280,               // ширина колонки имён, пиксели; необязательно
+ *         "groups": [                     // свои группы лучей, необязательно
+ *           { "name": "Канал К", "collapsed": false }
+ *         ],
  *         "traces": [
- *           { "path": "1A/K_OK/STATE", "style": "auto", "color": 0 }
- *         ]                               // style: "auto" | "bit" | "state" | "analog"
+ *           { "path": "1A/K_OK/STATE", "style": "auto", "color": 0, "group": "Канал К" }
+ *         ]                               // style: "auto" | "bit" | "state" | "analog";
+ *                                         // group - имя из "groups", без ключа - луч вне групп
  *       }
  *     ],
  *     "window": { "geometry": "<base64>", "state": "<base64>" }   // необязательно
@@ -53,6 +58,8 @@ struct PlotConfig {
     bool wallClock = false; // шкала: реальное время вместо времени от начала захвата
     TimeUs spanUs = 10000000;
     QVector<TraceConfig> traces;
+    QVector<GroupConfig> groups; // свои группы лучей, в порядке показа
+    int nameWidth = 280;         // ширина колонки имён лучей, пиксели
 };
 
 bool operator==(const PlotConfig &a, const PlotConfig &b);
