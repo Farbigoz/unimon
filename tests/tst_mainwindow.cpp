@@ -10,6 +10,7 @@
 
 #include "app/engine.h"
 #include "app/mainwindow.h"
+#include "io/serialsource.h"
 #include "app/markspanel.h"
 #include "app/plottab.h"
 #include "app/signaltreemodel.h"
@@ -36,6 +37,8 @@
 #include <QTextBrowser>
 #include <QDockWidget>
 #include <QtTest>
+#include <QComboBox>
+#include <QTreeWidget>
 
 namespace {
 
@@ -1228,6 +1231,120 @@ private slots:
 
         /* Файл меток рядом с захватом тест за собой убирает. */
         w.engine()->marks()->clear();
+    }
+
+    /*
+     * COM-порты на панели: у каждого своя скорость, выбор и скорость переживают
+     * перезапуск и исчезновение порта, "Старт" открывает отмеченные порты с их скоростью.
+     */
+    void serialPortsOnSourcesPanel()
+    {
+        const auto panel = [](um::MainWindow &w) { return w.findChild<um::SourcesPanel *>(); };
+        const auto port = [](const QString &id) { return um::NetAdapter{id, id + QStringLiteral(" - переходник")}; };
+        const auto item = [](um::MainWindow &w, const QString &id) -> QTreeWidgetItem * {
+            auto *tree = w.findChild<QTreeWidget *>(QStringLiteral("serialPorts"));
+
+            for (int i = 0; i < tree->topLevelItemCount(); i++) {
+                if (tree->topLevelItem(i)->data(0, Qt::UserRole).toString() == id) {
+                    return tree->topLevelItem(i);
+                }
+            }
+
+            return nullptr;
+        };
+        const auto baud = [&item](um::MainWindow &w, const QString &id) {
+            return qobject_cast<QComboBox *>(item(w, id)->treeWidget()->itemWidget(item(w, id), 1));
+        };
+        const QString a = QStringLiteral("COM41");
+        const QString b = QStringLiteral("COM42");
+
+        {
+            um::MainWindow window;
+
+            panel(window)->applyPorts({port(a), port(b)}, QString());
+            QVERIFY(item(window, a) && item(window, b));
+            QCOMPARE(baud(window, a)->currentText(), QStringLiteral("115200"));
+
+            item(window, a)->setCheckState(0, Qt::Checked);
+            baud(window, a)->setCurrentText(QStringLiteral("921600"));
+            baud(window, b)->setCurrentText(QStringLiteral("250000")); // не из списка, не отмечен
+
+            if (!qEnvironmentVariable("UNIMON_TEST_SHOTS").isEmpty()) {
+                window.show();
+                QVERIFY(QTest::qWaitForWindowExposed(&window));
+                panel(window)->applyPorts({port(a), port(b)}, QString());
+                QDir().mkpath(qEnvironmentVariable("UNIMON_TEST_SHOTS"));
+                QVERIFY(panel(window)->grab().save(qEnvironmentVariable("UNIMON_TEST_SHOTS") + QStringLiteral("/sources.png")));
+            }
+
+            /* Недописанная скорость прежнюю не затирает. */
+            baud(window, a)->setEditText(QStringLiteral("92"));
+            QCOMPARE(panel(window)->portBaud(a), 921600);
+
+            /* Ввод закончен - в поле снова скорость, с которой порт откроют. */
+            emit baud(window, a)->lineEdit()->editingFinished();
+            QCOMPARE(baud(window, a)->currentText(), QStringLiteral("921600"));
+
+            /* Набранная цифра не дополняется до скорости из списка. */
+            baud(window, b)->lineEdit()->clear();
+            QTest::keyClicks(baud(window, b)->lineEdit(), QStringLiteral("2"));
+            QCOMPARE(baud(window, b)->currentText(), QStringLiteral("2"));
+            QCOMPARE(panel(window)->portBaud(b), 250000);
+            emit baud(window, b)->lineEdit()->editingFinished();
+            QCOMPARE(baud(window, b)->currentText(), QStringLiteral("250000"));
+
+            /* Порт пропал и вернулся - отметка и скорость на месте. */
+            panel(window)->applyPorts({port(b)}, QString());
+            QVERIFY(!item(window, a));
+            panel(window)->applyPorts({port(a), port(b)}, QString());
+            QCOMPARE(item(window, a)->checkState(0), Qt::Checked);
+            QCOMPARE(baud(window, a)->currentText(), QStringLiteral("921600"));
+
+            window.close();
+        }
+
+        {
+            um::MainWindow window;
+            QVector<QPair<QString, int>> opened;
+
+            window.engine()->serialSource()->setOpener([&](const QString &name, int speed, QString *error) -> QIODevice * {
+                opened.append({name, speed});
+                *error = QStringLiteral("занят");
+
+                return nullptr;
+            });
+
+            const um::SourceChoice choice = panel(window)->choice();
+
+            QCOMPARE(choice.serial, QVector<um::SerialChoice>({um::SerialChoice{a, 921600, true},
+                                                               um::SerialChoice{b, 250000, false}}));
+            QVERIFY(!window.engine()->sourcesActive());
+
+            panel(window)->applyPorts({port(a), port(b)}, QString());
+            QCOMPARE(item(window, a)->checkState(0), Qt::Checked);
+            QCOMPARE(item(window, b)->checkState(0), Qt::Unchecked);
+            QCOMPARE(baud(window, b)->currentText(), QStringLiteral("250000"));
+
+            /* Старт открывает только отмеченный порт, с его скоростью; отказ виден в строке состояния. */
+            window.findChild<QCheckBox *>(QStringLiteral("udpEnabled"))->setChecked(false);
+
+            auto *adapters = window.findChild<QListWidget *>(QStringLiteral("hsrAdapters"));
+
+            for (int i = 0; i < adapters->count(); i++) {
+                adapters->item(i)->setCheckState(Qt::Unchecked);
+            }
+
+            startAction(window)->trigger();
+            QCOMPARE(opened, (QVector<QPair<QString, int>>({{a, 921600}})));
+            QVERIFY(!window.engine()->sourcesActive());
+            QTRY_VERIFY(panel(window)->statusText().contains(QStringLiteral("COM41: занят")));
+
+            /* Пока ждали сообщения, наблюдатель мог подставить настоящие порты машины. */
+            panel(window)->applyPorts({port(a), port(b)}, QString());
+            item(window, a)->setCheckState(0, Qt::Unchecked);
+            baud(window, b)->setCurrentText(QStringLiteral("115200"));
+            window.close();
+        }
     }
 };
 

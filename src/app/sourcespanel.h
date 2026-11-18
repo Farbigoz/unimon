@@ -1,12 +1,12 @@
 #pragma once
 
 /*
- * Панель источников: сокет UDP и сетевые карты для HSR.
+ * Панель источников: сокет UDP, сетевые карты для HSR и последовательные порты.
  *
  * Флажки только выбирают источники. Приём начинают и останавливают действия
  * "Старт" и "Стоп": их же окно ставит на верхнюю панель и в меню. Пока приём
- * идёт, выбор и порт заблокированы. Список карт обновляется сам: за ним
- * следит AdapterWatcher в своём потоке.
+ * идёт, выбор и порт заблокированы. Списки карт и портов обновляются сами: за
+ * ними следят AdapterWatcher в своих потоках.
  */
 
 #include "app/workspace.h"
@@ -23,6 +23,7 @@ class QLabel;
 class QListWidget;
 class QListWidgetItem;
 class QSpinBox;
+class QTreeWidget;
 
 namespace um {
 
@@ -59,6 +60,12 @@ public:
      */
     void applyAdapters(const QVector<NetAdapter> &adapters, const QString &error);
 
+    /* То же для последовательных портов: id - имя порта, description - подпись строки. */
+    void applyPorts(const QVector<NetAdapter> &ports, const QString &error);
+
+    /* Скорость, с которой порт будет открыт; у порта, которого не касались, - 115200. */
+    int portBaud(const QString &port) const;
+
     /* Значки действий берут цвет из палитры: при смене темы их рисуют заново. */
     void updateIcons();
 
@@ -76,6 +83,13 @@ private:
     void onSelectionChanged();
     void onUdpState(bool listening, quint16 port, const QString &error);
     void onAdapterState(const QString &id, bool open, const QString &error);
+    void onSerialState(const QString &port, bool open, const QString &error);
+    void onSerialStats(const QString &port, quint64 bytes, quint64 messages, quint64 badFrames);
+
+    void rebuildPorts();
+    void syncBauds();
+    QStringList checkedPorts() const;
+    SerialChoice &portChoice(const QString &port);
 
     void setProblem(const QString &key, const QString &text);
     void updateControls();
@@ -105,6 +119,22 @@ private:
     QVector<NetAdapter> m_known; // что сейчас показано в списке
     QString m_knownError;
     bool m_haveKnown = false;
+
+    struct PortStats {
+        quint64 bytes = 0;
+        quint64 messages = 0;
+        quint64 badFrames = 0;
+    };
+
+    QTreeWidget *m_ports;
+    AdapterWatcher *m_portWatcher = nullptr;
+    QVector<NetAdapter> m_knownPorts;
+    bool m_havePorts = false;
+
+    /* Отметка и скорость каждого порта, которого касались, - и тех, которых сейчас нет в системе. */
+    QMap<QString, SerialChoice> m_serial;
+    QMap<QString, int> m_serialRunning;     // порт -> скорость, с которой он принимает
+    QMap<QString, PortStats> m_serialStats; // счёт принимающих портов
 };
 
 } // namespace um

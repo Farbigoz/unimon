@@ -1,7 +1,7 @@
 # Имитатор устройств: шлёт поток udiag, чтобы проверять программу без железа.
 add_executable(udiag_sim udiag_sim.cpp)
 target_include_directories(udiag_sim PRIVATE ${CMAKE_SOURCE_DIR}/proto)
-target_link_libraries(udiag_sim PRIVATE ${UNIMON_QT}::Core ${UNIMON_QT}::Network unimon_io)
+target_link_libraries(udiag_sim PRIVATE ${UNIMON_QT}::Core ${UNIMON_QT}::Network ${UNIMON_QT}::SerialPort unimon_io)
 set_target_properties(udiag_sim PROPERTIES AUTOMOC OFF)
 unimon_setup_target(udiag_sim)
 

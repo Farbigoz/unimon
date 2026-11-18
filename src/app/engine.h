@@ -27,6 +27,7 @@ namespace um {
 
 class HsrSource;
 class Recorder;
+class SerialSource;
 class UdpSource;
 
 class Engine : public QObject
@@ -70,11 +71,18 @@ public:
     void openAdapter(const QString &id, const QString &description);
     void closeAdapter(const QString &id);
 
+    /* Последовательный порт, только приём. Отказ приходит сигналом serialStateChanged. */
+    void openSerial(const QString &port, int baud);
+    void closeSerial(const QString &port);
+
     void stopSources();
 
     CaptureState captureState() const { return m_state; }
 
-    bool sourcesActive() const { return m_udpOn || !m_adapters.isEmpty(); }
+    bool sourcesActive() const { return m_udpOn || !m_adapters.isEmpty() || !m_serials.isEmpty(); }
+
+    /* Источник последовательных портов: тесты подставляют ему своё устройство вместо порта. */
+    SerialSource *serialSource() { return m_serial; }
 
     /*
      * В захвате есть принятые данные, которых нет в файле: новый захват или
@@ -111,6 +119,10 @@ public:
 signals:
     void udpStateChanged(bool listening, quint16 port, const QString &error);
     void adapterStateChanged(const QString &id, bool open, const QString &error);
+    void serialStateChanged(const QString &port, bool open, const QString &error);
+
+    /* Счёт порта с открытия: байты, сообщения, отброшенные кадры. Раз в секунду, если изменился. */
+    void serialStats(const QString &port, quint64 bytes, quint64 messages, quint64 badFrames);
 
     /* Изменилось состояние захвата, его файл или ошибка записи. */
     void captureChanged();
@@ -128,6 +140,7 @@ private:
 
     void onLiveDatagrams(const QVector<um::Datagram> &batch);
     void onAdapterState(const QString &id, bool open, const QString &error);
+    void onSerialState(const QString &port, bool open, const QString &error);
     void onRecorderState(bool recording, const QString &path, const QString &error);
 
     void onMarksChanged();
@@ -144,11 +157,13 @@ private:
     QThread m_ioThread;
     UdpSource *m_udp;
     HsrSource *m_hsr;
+    SerialSource *m_serial;
     Recorder *m_recorder;
 
     /* Что включено, по мнению потока интерфейса. */
     bool m_udpOn = false;
     QSet<QString> m_adapters;
+    QSet<QString> m_serials;
 
     CaptureState m_state = CaptureState::Empty;
     bool m_saved = false;      // остановленный захват уже сохранён в файл

@@ -569,6 +569,8 @@ private slots:
         s.sources.udp = false;
         s.sources.port = 4242;
         s.sources.adapters = QStringList{QStringLiteral("\\Device\\NPF_{A}"), QStringLiteral("eth1")};
+        s.sources.serial = {SerialChoice{QStringLiteral("COM3"), 921600, true},
+                            SerialChoice{QStringLiteral("COM7"), 9600, false}};
 
         QVERIFY(s.save(path));
         QVERIFY(Session::load(path, out));
@@ -590,6 +592,16 @@ private slots:
         QVERIFY(!out.sources.udp);
         QCOMPARE(out.sources.port, 12345);
         QCOMPARE(out.sources.adapters, QStringList{QStringLiteral("x")});
+
+        /* Порты: повтор и пустое имя отбрасываются, скорость вне разумного заменяется обычной. */
+        QVERIFY(writeText(path,
+                          "{\"format\":\"unimon-session\",\"version\":1,"
+                          "\"sources\":{\"serial\":[{\"port\":\"COM3\",\"baud\":5,\"on\":true},"
+                          "{\"port\":\"COM3\",\"baud\":9600},{\"port\":\"\",\"baud\":9600},"
+                          "{\"port\":\"COM9\",\"baud\":460800}]}}"));
+        QVERIFY(Session::load(path, out));
+        QCOMPARE(out.sources.serial, QVector<SerialChoice>({SerialChoice{QStringLiteral("COM3"), 115200, true},
+                                                            SerialChoice{QStringLiteral("COM9"), 460800, false}}));
     }
 
     void defaultPathEndsWithSessionJson()

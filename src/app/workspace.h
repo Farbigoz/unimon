@@ -87,10 +87,32 @@ bool operator==(const Workspace &a, const Workspace &b);
  * Выбор источников: что отмечено на панели "Что принимать". Это только выбор:
  * приём после запуска программы сам не начинается никогда.
  */
+struct SerialChoice {
+    QString port;      // "COM3"
+    int baud = 115200;
+    bool on = false;   // порт отмечен
+};
+
+inline bool operator==(const SerialChoice &a, const SerialChoice &b)
+{
+    return a.port == b.port && a.baud == b.baud && a.on == b.on;
+}
+
+constexpr int kDefaultBaud = 115200;
+constexpr int kMinBaud = 300;
+constexpr int kMaxBaud = 12000000;
+
 struct SourceChoice {
     bool udp = true;
     int port = 12345;
     QStringList adapters; // идентификаторы отмеченных карт, в том числе тех, которых сейчас нет в системе
+
+    /*
+     * Последовательные порты: отмеченные и те, у которых скорость отличается от
+     * обычной, - в том числе порты, которых сейчас нет в системе. Скорость у
+     * каждого порта своя: на разных портах висят разные устройства.
+     */
+    QVector<SerialChoice> serial;
 };
 
 bool operator==(const SourceChoice &a, const SourceChoice &b);
@@ -104,7 +126,8 @@ bool operator==(const SourceChoice &a, const SourceChoice &b);
  *           "workspacePath": "...", "recent": ["..."], "captureDir": "...",
  *           "workspaceDir": "...",
  *           "theme": "dark",                                  // "dark" | "light"
- *           "sources": { "udp": true, "port": 12345, "adapters": ["id"] },
+ *           "sources": { "udp": true, "port": 12345, "adapters": ["id"],
+ *                        "serial": [ { "port": "COM3", "baud": 115200, "on": true } ] },
  *           "mcp": { "enabled": false, "port": 8765 } }
  * Ключи theme, sources и mcp необязательны: в старых файлах их нет.
  */

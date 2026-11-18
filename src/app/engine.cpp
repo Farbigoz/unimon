@@ -2,6 +2,7 @@
 
 #include "io/hsrsource.h"
 #include "io/recorder.h"
+#include "io/serialsource.h"
 #include "io/udpsource.h"
 
 #include <QCoreApplication>
@@ -116,6 +117,7 @@ Engine::Engine(QObject *parent)
       m_ingest(&m_registry),
       m_udp(new UdpSource),
       m_hsr(new HsrSource),
+      m_serial(new SerialSource),
       m_recorder(new Recorder),
       m_tempPath(makeTempPath())
 {
@@ -130,7 +132,8 @@ Engine::Engine(QObject *parent)
 
     m_ioThread.setObjectName(QStringLiteral("unimon-io"));
 
-    for (QObject *o : {static_cast<QObject *>(m_udp), static_cast<QObject *>(m_hsr), static_cast<QObject *>(m_recorder)}) {
+    for (QObject *o : {static_cast<QObject *>(m_udp), static_cast<QObject *>(m_hsr), static_cast<QObject *>(m_serial),
+                       static_cast<QObject *>(m_recorder)}) {
         o->moveToThread(&m_ioThread);
         connect(&m_ioThread, &QThread::finished, o, &QObject::deleteLater);
     }
@@ -138,12 +141,17 @@ Engine::Engine(QObject *parent)
     /* Запись стоит в потоке источников и получает датаграммы раньше разбора. */
     connect(m_udp, &UdpSource::datagrams, m_recorder, &Recorder::write);
     connect(m_hsr, &HsrSource::datagrams, m_recorder, &Recorder::write);
+    connect(m_serial, &SerialSource::datagrams, m_recorder, &Recorder::write);
     connect(m_udp, &UdpSource::datagrams, this, &Engine::onLiveDatagrams);
     connect(m_hsr, &HsrSource::datagrams, this, &Engine::onLiveDatagrams);
+    connect(m_serial, &SerialSource::datagrams, this, &Engine::onLiveDatagrams);
 
     connect(m_udp, &UdpSource::stateChanged, this, &Engine::udpStateChanged);
     connect(m_hsr, &HsrSource::adapterStateChanged, this, &Engine::adapterStateChanged);
     connect(m_hsr, &HsrSource::adapterStateChanged, this, &Engine::onAdapterState);
+    connect(m_serial, &SerialSource::portStateChanged, this, &Engine::serialStateChanged);
+    connect(m_serial, &SerialSource::portStateChanged, this, &Engine::onSerialState);
+    connect(m_serial, &SerialSource::portStats, this, &Engine::serialStats);
     connect(m_recorder, &Recorder::stateChanged, this, &Engine::onRecorderState);
 
     m_ioThread.start();
@@ -155,6 +163,7 @@ Engine::~Engine()
     io([this] {
         m_udp->stop();
         m_hsr->closeAll();
+        m_serial->closeAll();
         m_recorder->stop();
     });
 
@@ -317,15 +326,57 @@ void Engine::closeAdapter(const QString &id)
     endCaptureIfIdle();
 }
 
+void Engine::openSerial(const QString &port, const int baud)
+{
+    const bool first = !sourcesActive();
+    const QVector<Datagram> known = first ? knownSchemas() : QVector<Datagram>();
+    bool ok = false;
+    TimeUs origin = 0;
+
+    io([&] {
+        m_serial->openPort(port, baud);
+        ok = m_serial->isOpen(port);
+
+        if (ok && first) {
+            origin = startRecording(known);
+        }
+    });
+
+    if (!ok) {
+        /* Порт мог быть открыт раньше и не пережить смену скорости. */
+        if (m_serials.remove(port)) {
+            endCaptureIfIdle();
+        }
+
+        return;
+    }
+
+    m_serials.insert(port);
+
+    if (first) {
+        beginCapture(origin);
+    }
+}
+
+void Engine::closeSerial(const QString &port)
+{
+    io([this, port] { m_serial->closePort(port); });
+
+    m_serials.remove(port);
+    endCaptureIfIdle();
+}
+
 void Engine::stopSources()
 {
     io([this] {
         m_udp->stop();
         m_hsr->closeAll();
+        m_serial->closeAll();
     });
 
     m_udpOn = false;
     m_adapters.clear();
+    m_serials.clear();
     endCaptureIfIdle();
 }
 
@@ -551,6 +602,25 @@ void Engine::onAdapterState(const QString &id, const bool open, const QString &e
 
     if (!stillOpen) {
         m_adapters.remove(id);
+        endCaptureIfIdle();
+    }
+}
+
+void Engine::onSerialState(const QString &port, const bool open, const QString &error)
+{
+    /* Как у карт: интересен только порт, который закрылся сам - выдернули переходник. */
+    Q_UNUSED(error)
+
+    if (open || !m_serials.contains(port)) {
+        return;
+    }
+
+    bool stillOpen = false;
+
+    io([&] { stillOpen = m_serial->isOpen(port); });
+
+    if (!stillOpen) {
+        m_serials.remove(port);
         endCaptureIfIdle();
     }
 }

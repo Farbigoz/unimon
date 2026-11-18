@@ -1,7 +1,8 @@
 /*
  * Имитатор устройств с диагностикой udiag.
  *
- * Шлёт на заданный адрес поток от нескольких "модулей": схему раз в 2 с, полные
+ * Шлёт на заданный адрес (UDP) или в последовательный порт (--serial, кадрами
+ * байтового потока) поток от нескольких "модулей": схему раз в 2 с, полные
  * данные раз в 200 мс, события с собственным временем, счётчики, температуру,
  * строки журнала. По желанию один из модулей периодически "перезапускается":
  * молчит, затем начинает время и нумерацию сообщений с нуля.
@@ -15,6 +16,7 @@
  */
 
 #include "udiag/udiag.hpp"
+#include "udiag/udiag_frame.hpp"
 
 #include "io/recorder.h"
 
@@ -22,6 +24,7 @@
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QHostAddress>
+#include <QSerialPort>
 #include <QTimer>
 #include <QUdpSocket>
 
@@ -382,6 +385,76 @@ int writeCapture(const QString &path, const double hours, const int modules, con
     return 0;
 }
 
+/*
+ * Вывод в последовательный порт: каждое сообщение обрамляется (COBS + CRC-16 + 0x00)
+ * и пишется одним write(). Порт медленный, поэтому при очереди больше секунды передачи
+ * новые сообщения данных пропускаются; схема не пропускается никогда.
+ */
+int runSerial(const QString &name, const int baud, const int modules, const int restart, const int schemaPeriod,
+              const int dataMs)
+{
+    if (baud < 1) {
+        std::fprintf(stderr, "bad baud rate\n");
+        return 1;
+    }
+
+    QSerialPort port(name);
+
+    port.setBaudRate(baud);
+    port.setDataBits(QSerialPort::Data8);
+    port.setParity(QSerialPort::NoParity);
+    port.setStopBits(QSerialPort::OneStop);
+    port.setFlowControl(QSerialPort::NoFlowControl);
+
+    if (!port.open(QIODevice::WriteOnly)) {
+        std::fprintf(stderr, "cannot open %s: %s\n", qPrintable(name), qPrintable(port.errorString()));
+        return 1;
+    }
+
+    /* Секунда передачи: 10 бит на байт (старт + 8 + стоп). */
+    const qint64 maxQueue = baud / 10;
+    qint64 skipped = 0;
+    qint64 skippedReported = 0;
+
+    Simulator simulator(
+        [&](const uint8_t *data, const size_t size) {
+            /* Вид сообщения - байт 3 заголовка: 0 - схема, 1 - данные. */
+            const bool isData = size > 3 && data[3] == 1;
+
+            if (isData && port.bytesToWrite() > maxQueue) {
+                skipped++;
+                return;
+            }
+
+            QByteArray frame;
+
+            frame.reserve(static_cast<int>(udiag::frame_max_size(size)));
+            udiag::frame_write(data, size, [&frame](const uint8_t byte) { frame.append(static_cast<char>(byte)); });
+            port.write(frame);
+        },
+        modules, restart, schemaPeriod, dataMs);
+
+    /* Раз в 5 с сообщаем о пропусках, если они были. */
+    QTimer report;
+
+    QObject::connect(&report, &QTimer::timeout, [&] {
+        if (skipped != skippedReported) {
+            std::printf("skipped %lld data message(s) (serial queue full), %lld total\n",
+                        static_cast<long long>(skipped - skippedReported), static_cast<long long>(skipped));
+            std::fflush(stdout);
+            skippedReported = skipped;
+        }
+    });
+    report.start(5000);
+
+    simulator.run();
+
+    std::printf("sending %d module(s) to %s at %d baud\n", modules, qPrintable(name), baud);
+    std::fflush(stdout);
+
+    return QCoreApplication::exec();
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -407,6 +480,11 @@ int main(int argc, char *argv[])
                       QStringLiteral("path")});
     parser.addOption({QStringLiteral("hours"), QStringLiteral("Length of the capture file, hours."),
                       QStringLiteral("hours"), QStringLiteral("1")});
+    parser.addOption({QStringLiteral("serial"),
+                      QStringLiteral("Send framed byte stream to a serial port instead of UDP (e.g. COM7)."),
+                      QStringLiteral("port")});
+    parser.addOption({QStringLiteral("baud"), QStringLiteral("Serial port baud rate."), QStringLiteral("baud"),
+                      QStringLiteral("115200")});
     parser.process(app);
 
     const QHostAddress host(parser.value(QStringLiteral("host")));
@@ -425,6 +503,11 @@ int main(int argc, char *argv[])
     if (host.isNull() || port < 1 || port > 65535) {
         std::fprintf(stderr, "bad host or port\n");
         return 1;
+    }
+
+    if (parser.isSet(QStringLiteral("serial"))) {
+        return runSerial(parser.value(QStringLiteral("serial")), parser.value(QStringLiteral("baud")).toInt(), modules,
+                         restart, schemaPeriod, dataMs);
     }
 
     QUdpSocket socket;

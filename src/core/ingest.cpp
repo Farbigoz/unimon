@@ -528,6 +528,7 @@ QString Ingest::uniqueDeviceName(const Stream &stream, const quint64 key, const 
                                  const udiagrx::Header &h) const
 {
     const QString base = stream.name.isEmpty() ? QStringLiteral("src%1").arg(h.source) : stream.name;
+    const QString port = serialPortOf(d);
 
     /*
      * Имя - часть пути сигнала, а два потока под одним именем слились бы в одно
@@ -537,7 +538,7 @@ QString Ingest::uniqueDeviceName(const Stream &stream, const quint64 key, const 
     const QStringList candidates = {
         base,
         QStringLiteral("%1 #%2").arg(base).arg(h.source),
-        QStringLiteral("%1 #%2 @%3").arg(base).arg(h.source).arg(ipToString(d.srcIp)),
+        QStringLiteral("%1 #%2 @%3").arg(base).arg(h.source).arg(port.isEmpty() ? ipToString(d.srcIp) : port),
     };
 
     for (const QString &name : candidates) {
@@ -554,7 +555,8 @@ QString Ingest::uniqueDeviceName(const Stream &stream, const quint64 key, const 
 void Ingest::bind(Stream &stream, const quint64 key, const Datagram &d, const udiagrx::Header &h)
 {
     const QString name = uniqueDeviceName(stream, key, d, h);
-    const QString origin = d.source + QLatin1Char(' ') + ipToString(d.srcIp);
+    /* У порта адреса отправителя нет: его условный адрес человеку ничего не скажет. */
+    const QString origin = serialPortOf(d).isEmpty() ? d.source + QLatin1Char(' ') + ipToString(d.srcIp) : d.source;
     const int previous = stream.device;
 
     m_nameOwner.insert(name, key);

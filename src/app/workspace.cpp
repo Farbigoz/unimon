@@ -350,7 +350,7 @@ bool Workspace::load(const QString &path, Workspace &out, QString *error)
 
 bool operator==(const SourceChoice &a, const SourceChoice &b)
 {
-    return a.udp == b.udp && a.port == b.port && a.adapters == b.adapters;
+    return a.udp == b.udp && a.port == b.port && a.adapters == b.adapters && a.serial == b.serial;
 }
 
 void Session::touchRecent(const QString &path)
@@ -402,6 +402,19 @@ bool Session::save(const QString &path, QString *error) const
     src.insert(QStringLiteral("udp"), sources.udp);
     src.insert(QStringLiteral("port"), sources.port);
     src.insert(QStringLiteral("adapters"), QJsonArray::fromStringList(sources.adapters));
+
+    QJsonArray serial;
+
+    for (const SerialChoice &c : sources.serial) {
+        QJsonObject o;
+
+        o.insert(QStringLiteral("port"), c.port);
+        o.insert(QStringLiteral("baud"), c.baud);
+        o.insert(QStringLiteral("on"), c.on);
+        serial.append(o);
+    }
+
+    src.insert(QStringLiteral("serial"), serial);
     o.insert(QStringLiteral("sources"), src);
 
     QJsonObject mcp;
@@ -498,6 +511,26 @@ bool Session::load(const QString &path, Session &out, QString *error)
 
         if (!id.isEmpty() && !s.sources.adapters.contains(id)) {
             s.sources.adapters.append(id);
+        }
+    }
+
+    QStringList seenPorts;
+
+    for (const QJsonValue &sv : src.value(QStringLiteral("serial")).toArray()) {
+        const QJsonObject so = sv.toObject();
+        SerialChoice c;
+
+        c.port = so.value(QStringLiteral("port")).toString();
+        c.on = so.value(QStringLiteral("on")).toBool(false);
+
+        const int baud = so.value(QStringLiteral("baud")).toInt(kDefaultBaud);
+
+        /* Скорость вне разумного - испорченный файл: берём обычную. */
+        c.baud = (baud >= kMinBaud && baud <= kMaxBaud) ? baud : kDefaultBaud;
+
+        if (!c.port.isEmpty() && !seenPorts.contains(c.port)) {
+            seenPorts.append(c.port);
+            s.sources.serial.append(c);
         }
     }
 

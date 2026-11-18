@@ -3,18 +3,24 @@
 #include "app/engine.h"
 #include "app/icons.h"
 #include "io/adapterwatcher.h"
+#include "io/serialsource.h"
 
 #include <QAction>
 #include <QApplication>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QGroupBox>
 #include <QHBoxLayout>
+#include <QHeaderView>
+#include <QIntValidator>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QScrollBar>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QToolButton>
+#include <QTreeWidget>
 #include <QVBoxLayout>
 
 #include <utility>
@@ -35,6 +41,12 @@ bool hasAdapter(const QVector<NetAdapter> &adapters, const QString &id)
 }
 
 constexpr int kDefaultPort = 12345;
+
+/* Скорости, которые предлагает список; любую другую можно набрать руками. */
+constexpr int kBauds[] = {9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600, 1000000, 2000000, 3000000};
+
+/* Столько байт без единого сообщения - уже не случайность: скорость не та или на порту не udiag. */
+constexpr quint64 kSilentBytes = 256;
 
 /*
  * Одна строка, которая панель не раздвигает: длинный текст обрезается
@@ -135,6 +147,22 @@ SourcesPanel::SourcesPanel(Engine *engine, QWidget *parent) : QWidget(parent), m
     m_adapters->setObjectName(QStringLiteral("hsrAdapters"));
     m_adapters->setMinimumHeight(70);
     boxLayout->addWidget(m_adapters, 1);
+
+    boxLayout->addWidget(new QLabel(QStringLiteral("COM-порты, только приём, скорость:")));
+
+    m_ports = new QTreeWidget;
+    m_ports->setObjectName(QStringLiteral("serialPorts"));
+    m_ports->setColumnCount(2);
+    m_ports->setHeaderHidden(true);
+    m_ports->setRootIsDecorated(false);
+    m_ports->setSelectionMode(QAbstractItemView::NoSelection);
+    m_ports->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_ports->setTextElideMode(Qt::ElideRight);
+    m_ports->header()->setStretchLastSection(false);
+    m_ports->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    m_ports->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    m_ports->setMinimumHeight(60);
+    boxLayout->addWidget(m_ports, 1);
     layout->addWidget(box, 1);
 
     connect(m_start, &QAction::triggered, this, &SourcesPanel::start);
@@ -147,6 +175,16 @@ SourcesPanel::SourcesPanel(Engine *engine, QWidget *parent) : QWidget(parent), m
 
     connect(engine, &Engine::udpStateChanged, this, &SourcesPanel::onUdpState);
     connect(engine, &Engine::adapterStateChanged, this, &SourcesPanel::onAdapterState);
+    connect(engine, &Engine::serialStateChanged, this, &SourcesPanel::onSerialState);
+    connect(engine, &Engine::serialStats, this, &SourcesPanel::onSerialStats);
+    connect(m_ports, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem *item) {
+        const QString port = item->data(0, Qt::UserRole).toString();
+
+        if (!port.isEmpty()) {
+            portChoice(port).on = (item->checkState(0) == Qt::Checked);
+            onSelectionChanged();
+        }
+    });
 
     /* Приём может остановиться и сам: открыли файл захвата, выдернули карту. */
     connect(engine, &Engine::captureChanged, this, &SourcesPanel::updateControls);
@@ -162,6 +200,13 @@ SourcesPanel::SourcesPanel(Engine *engine, QWidget *parent) : QWidget(parent), m
     m_watcher = new AdapterWatcher(this);
     connect(m_watcher, &AdapterWatcher::adaptersChanged, this, &SourcesPanel::applyAdapters);
     m_watcher->start();
+
+    applyPorts(SerialSource::listPorts(), QString());
+
+    m_portWatcher = new AdapterWatcher(this);
+    m_portWatcher->setLister([](QString *listError) { return SerialSource::listPorts(listError); });
+    connect(m_portWatcher, &AdapterWatcher::adaptersChanged, this, &SourcesPanel::applyPorts);
+    m_portWatcher->start();
 
     updateControls();
 }
@@ -182,6 +227,13 @@ SourceChoice SourcesPanel::choice() const
     for (const QString &id : m_absent) {
         if (!result.adapters.contains(id)) {
             result.adapters.append(id);
+        }
+    }
+
+    /* Порт, которого не отмечали и скорость которого не меняли, запоминать незачем. */
+    for (const SerialChoice &c : m_serial) {
+        if (c.on || c.baud != kDefaultBaud) {
+            result.serial.append(c);
         }
     }
 
@@ -209,7 +261,162 @@ void SourcesPanel::setChoice(const SourceChoice &choice)
         }
     }
 
+    m_serial.clear();
+
+    for (const SerialChoice &c : choice.serial) {
+        if (!c.port.isEmpty()) {
+            m_serial.insert(c.port, c);
+            m_serial[c.port].baud = qBound(kMinBaud, c.baud, kMaxBaud);
+        }
+    }
+
+    rebuildPorts();
     onSelectionChanged();
+}
+
+SerialChoice &SourcesPanel::portChoice(const QString &port)
+{
+    SerialChoice &c = m_serial[port];
+
+    c.port = port;
+
+    return c;
+}
+
+int SourcesPanel::portBaud(const QString &port) const
+{
+    const auto it = m_serial.constFind(port);
+
+    return (it != m_serial.constEnd()) ? it->baud : kDefaultBaud;
+}
+
+/* Отмеченные порты из тех, что сейчас есть в системе. */
+QStringList SourcesPanel::checkedPorts() const
+{
+    QStringList ports;
+
+    for (const NetAdapter &p : m_knownPorts) {
+        const auto it = m_serial.constFind(p.id);
+
+        if (it != m_serial.constEnd() && it->on) {
+            ports.append(p.id);
+        }
+    }
+
+    return ports;
+}
+
+void SourcesPanel::rebuildPorts()
+{
+    const QSignalBlocker blocker(m_ports);
+    QScrollBar *bar = m_ports->verticalScrollBar();
+    const int scroll = bar->value();
+
+    m_ports->clear();
+
+    for (const NetAdapter &p : std::as_const(m_knownPorts)) {
+        auto *item = new QTreeWidgetItem(m_ports);
+        const QString port = p.id;
+
+        item->setText(0, p.description);
+        item->setData(0, Qt::UserRole, port);
+        item->setToolTip(0, p.description);
+        item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsUserCheckable);
+        item->setCheckState(0, m_serial.value(port).on ? Qt::Checked : Qt::Unchecked);
+
+        auto *baud = new QComboBox;
+
+        baud->setEditable(true);
+        baud->setInsertPolicy(QComboBox::NoInsert);
+        baud->setValidator(new QIntValidator(1, kMaxBaud, baud));
+
+        /* Без подстановки: иначе набранная "2" молча превращалась бы в 230400. */
+        baud->setCompleter(nullptr);
+        baud->setToolTip(QStringLiteral("Скорость порта, бит/с. Формат байта: 8 бит, без чётности, 1 стоп-бит"));
+
+        for (const int value : kBauds) {
+            baud->addItem(QString::number(value));
+        }
+
+        baud->setCurrentText(QString::number(portBaud(port)));
+
+        /*
+         * Скоростью становится любое допустимое число в поле. Недопустимое (пусто,
+         * "11", больше предела) прежнюю скорость не меняет, а когда ввод закончен,
+         * поле возвращается к ней: на экране всегда та скорость, с которой порт откроют.
+         */
+        connect(baud, &QComboBox::currentTextChanged, this, [this, port](const QString &text) {
+            const int value = text.toInt();
+
+            if (value >= kMinBaud && value <= kMaxBaud) {
+                portChoice(port).baud = value;
+            }
+        });
+        connect(baud->lineEdit(), &QLineEdit::editingFinished, this, &SourcesPanel::syncBauds);
+
+        m_ports->setItemWidget(item, 1, baud);
+    }
+
+    if (m_knownPorts.isEmpty()) {
+        auto *item = new QTreeWidgetItem(m_ports);
+
+        item->setText(0, QStringLiteral("портов нет"));
+        item->setFlags(Qt::NoItemFlags);
+        item->setFirstColumnSpanned(true);
+    }
+
+    m_ports->doItemsLayout();
+    bar->setValue(scroll);
+}
+
+void SourcesPanel::syncBauds()
+{
+    for (int i = 0; i < m_ports->topLevelItemCount(); i++) {
+        QTreeWidgetItem *item = m_ports->topLevelItem(i);
+        auto *baud = qobject_cast<QComboBox *>(m_ports->itemWidget(item, 1));
+        const QString port = item->data(0, Qt::UserRole).toString();
+
+        if (baud && !port.isEmpty() && baud->currentText().toInt() != portBaud(port)) {
+            baud->setCurrentText(QString::number(portBaud(port)));
+        }
+    }
+}
+
+void SourcesPanel::applyPorts(const QVector<NetAdapter> &ports, const QString &error)
+{
+    Q_UNUSED(error)
+
+    if (m_havePorts && m_knownPorts == ports) {
+        return;
+    }
+
+    m_havePorts = true;
+    m_knownPorts = ports;
+
+    /* Отметка и скорость пропавшего порта остаются в m_serial: вернётся - будет как был. */
+    QStringList gone;
+    const QStringList running = m_serialRunning.keys();
+
+    for (const QString &port : running) {
+        if (!hasAdapter(ports, port)) {
+            m_engine->closeSerial(port);
+            m_serialRunning.remove(port);
+            m_serialStats.remove(port);
+            gone.append(port);
+        }
+    }
+
+    if (!gone.isEmpty()) {
+        /* Причину отказа мог уже назвать сам порт; это сообщение понятнее. */
+        for (const QString &port : std::as_const(gone)) {
+            m_problems.remove(serialSourceLabel(port));
+        }
+
+        m_problems.insert(QStringLiteral("gone-com"), QStringLiteral("Порт %1 отключён").arg(gone.join(QStringLiteral(", "))));
+    }
+
+    rebuildPorts();
+    updateControls();
 }
 
 void SourcesPanel::updateIcons()
@@ -236,8 +443,8 @@ void SourcesPanel::start()
         return ids;
     };
 
-    if (!m_udp->isChecked() && selected().isEmpty()) {
-        const QString text = QStringLiteral("Не выбран источник: отметьте UDP-сокет или сетевую карту");
+    if (!m_udp->isChecked() && selected().isEmpty() && checkedPorts().isEmpty()) {
+        const QString text = QStringLiteral("Не выбран источник: отметьте UDP-сокет, сетевую карту или COM-порт");
 
         m_problems.clear();
         setProblem(QStringLiteral("hint"), text);
@@ -253,6 +460,17 @@ void SourcesPanel::start()
 
     m_problems.clear();
     m_engine->setHsrPort(static_cast<quint16>(m_port->value()));
+    syncBauds();
+
+    /*
+     * Порты - первыми: открытие порта может занять секунды (Bluetooth), и всё это
+     * время поток приёма занят. Пусть ждать приходится до сокета и карт, а не при них.
+     */
+    const QStringList ports = checkedPorts();
+
+    for (const QString &port : ports) {
+        m_engine->openSerial(port, portBaud(port));
+    }
 
     if (m_udp->isChecked()) {
         m_engine->startUdp(static_cast<quint16>(m_port->value()));
@@ -277,6 +495,8 @@ void SourcesPanel::stop()
 
     m_problems.clear();
     m_running.clear();
+    m_serialRunning.clear();
+    m_serialStats.clear();
     m_udpListening = false;
     updateControls();
 }
@@ -400,6 +620,39 @@ void SourcesPanel::onAdapterState(const QString &id, const bool open, const QStr
     updateControls();
 }
 
+void SourcesPanel::onSerialState(const QString &port, const bool open, const QString &error)
+{
+    if (open) {
+        m_serialRunning.insert(port, portBaud(port));
+    } else {
+        m_serialRunning.remove(port);
+    }
+
+    m_serialStats.remove(port);
+
+    /* О выдернутом порте уже сказано, когда он пропал из списка: второй раз не надо. */
+    const bool reported = !open && m_problems.contains(QStringLiteral("gone-com")) && !hasAdapter(m_knownPorts, port);
+
+    setProblem(serialSourceLabel(port),
+               (error.isEmpty() || reported) ? QString() : QStringLiteral("%1: %2").arg(port, error));
+    updateControls();
+}
+
+void SourcesPanel::onSerialStats(const QString &port, const quint64 bytes, const quint64 messages,
+                                 const quint64 badFrames)
+{
+    if (!m_serialRunning.contains(port)) {
+        return;
+    }
+
+    PortStats &stats = m_serialStats[port];
+
+    stats.bytes = bytes;
+    stats.messages = messages;
+    stats.badFrames = badFrames;
+    updateStatus();
+}
+
 void SourcesPanel::setProblem(const QString &key, const QString &text)
 {
     if (text.isEmpty()) {
@@ -422,6 +675,7 @@ void SourcesPanel::updateControls()
     m_udp->setEnabled(!active);
     m_port->setEnabled(!active);
     m_adapters->setEnabled(!active);
+    m_ports->setEnabled(!active);
 
     updateStatus();
 }
@@ -438,6 +692,21 @@ void SourcesPanel::updateStatus()
         running.append(name);
     }
 
+    QStringList serialNotes;
+
+    for (auto it = m_serialRunning.constBegin(); it != m_serialRunning.constEnd(); ++it) {
+        const PortStats stats = m_serialStats.value(it.key());
+
+        running.append(QStringLiteral("%1 %2").arg(it.key()).arg(it.value()));
+
+        /* Что с портом не так, видно по счёту: байты без сообщений или битые кадры. */
+        if (stats.messages == 0 && stats.bytes >= kSilentBytes) {
+            serialNotes.append(QStringLiteral("%1: байты идут, сообщений нет - проверьте скорость").arg(it.key()));
+        } else if (stats.badFrames > 0) {
+            serialNotes.append(QStringLiteral("%1: отброшено кадров - %2").arg(it.key()).arg(stats.badFrames));
+        }
+    }
+
     /* Ошибка списка карт - состояние самой системы (например, нет Npcap), а не итог попытки старта. */
     const QString listError =
         m_knownError.isEmpty() ? QString() : QStringLiteral("Захват с карт недоступен: %1").arg(m_knownError);
@@ -448,6 +717,7 @@ void SourcesPanel::updateStatus()
         /* Источник мог ответить не сразу: тогда он ещё не назван. */
         parts.append(running.isEmpty() ? QStringLiteral("Приём: запуск…")
                                        : QStringLiteral("Приём: ") + running.join(QStringLiteral(", ")));
+        parts.append(serialNotes);
         parts.append(problems);
     } else if (!problems.isEmpty()) {
         parts = problems;

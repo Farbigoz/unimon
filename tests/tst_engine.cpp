@@ -6,6 +6,8 @@
 #include "testschema.h"
 
 #include "app/engine.h"
+#include "io/serialsource.h"
+#include "udiag/udiag_frame.hpp"
 
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -54,6 +56,54 @@ struct Device {
 
     void sendData(const uint64_t state, const int adc) { send(testschema::channelMessage(source, seq++, timeUs(), state, 1, adc)); }
 };
+
+/*
+ * Вместо последовательного порта: байты в него кладёт тест. Живёт в потоке
+ * ввода-вывода движка, поэтому кладут их через очередь этого потока.
+ */
+class FakePort : public QIODevice
+{
+public:
+    bool isSequential() const override { return true; }
+    qint64 bytesAvailable() const override { return m_data.size() + QIODevice::bytesAvailable(); }
+
+    void put(const QByteArray &bytes)
+    {
+        m_data.append(bytes);
+        emit readyRead();
+    }
+
+protected:
+    qint64 readData(char *data, const qint64 max) override
+    {
+        const qint64 n = qMin<qint64>(max, m_data.size());
+
+        memcpy(data, m_data.constData(), static_cast<size_t>(n));
+        m_data.remove(0, static_cast<int>(n));
+
+        return n;
+    }
+
+    qint64 writeData(const char *, qint64) override { return -1; }
+
+private:
+    QByteArray m_data;
+};
+
+/* Кадр байтового потока: так сообщение идёт по UART. */
+QByteArray frame(const testschema::Bytes &message)
+{
+    QByteArray out;
+
+    udiag::frame_write(message.data(), message.size(), [&](const uint8_t byte) { out.append(static_cast<char>(byte)); });
+
+    return out;
+}
+
+void feed(FakePort *port, const QByteArray &bytes)
+{
+    QMetaObject::invokeMethod(port, [port, bytes] { port->put(bytes); }, Qt::BlockingQueuedConnection);
+}
 
 /* Значения и метки одного сигнала: по ним сравниваем захват до сохранения и после открытия. */
 struct Snapshot {
@@ -529,6 +579,101 @@ private slots:
         }
 
         QCOMPARE(tempFiles(), before);
+    }
+
+    /*
+     * Последовательный порт - такой же источник: открытие начинает захват, сообщения
+     * из кадров попадают в реестр и в файл, одинаковые устройства на разных портах
+     * не сливаются, порт, закрывшийся сам, останавливает захват.
+     */
+    void serialPortIsASource()
+    {
+        Engine engine;
+        QHash<QString, FakePort *> ports;
+        QSignalSpy states(&engine, &Engine::serialStateChanged);
+
+        engine.serialSource()->setOpener([&](const QString &name, int, QString *error) -> QIODevice * {
+            if (name == QStringLiteral("COM99")) {
+                *error = QStringLiteral("нет такого порта");
+
+                return nullptr;
+            }
+
+            auto *port = new FakePort;
+
+            port->open(QIODevice::ReadOnly);
+            ports.insert(name, port);
+
+            return port;
+        });
+
+        /* Порт не открылся - захват не начат. */
+        engine.openSerial(QStringLiteral("COM99"), 115200);
+        QVERIFY(!engine.sourcesActive());
+        QVERIFY(engine.captureState() == Engine::CaptureState::Empty);
+        QTRY_COMPARE(states.size(), 1);
+        QCOMPARE(states.first().at(1).toBool(), false);
+        QVERIFY(!states.first().at(2).toString().isEmpty());
+
+        engine.openSerial(QStringLiteral("COM3"), 115200);
+        engine.openSerial(QStringLiteral("COM4"), 921600);
+        QVERIFY(engine.sourcesActive());
+        QVERIFY(engine.captureState() == Engine::CaptureState::Running);
+
+        /* На обоих портах устройство с номером источника 3; кадры приходят кусками. */
+        uint16_t seq = 0;
+        QByteArray stream;
+
+        for (const testschema::Bytes &m : testschema::schemaMessages(3, seq, 1000000)) {
+            stream += frame(m);
+        }
+
+        stream += frame(testschema::channelMessage(3, seq++, 1010000, 1, 1, 100));
+        stream += frame(testschema::channelMessage(3, seq++, 1020000, 2, 1, 200));
+
+        feed(ports.value(QStringLiteral("COM3")), stream.left(7));
+        feed(ports.value(QStringLiteral("COM3")), stream.mid(7));
+        feed(ports.value(QStringLiteral("COM4")), stream);
+
+        QTRY_COMPARE(engine.registry()->deviceCount(), 2);
+        QTRY_VERIFY(engine.registry()->findSignal(QStringLiteral("3A/CH/ADC")) >= 0);
+        QTRY_VERIFY(engine.registry()->findSignal(QStringLiteral("3A #3/CH/ADC")) >= 0);
+        QTRY_COMPARE(snapshot(*engine.registry(), QStringLiteral("3A/CH/ADC")).values, QVector<qint64>({100, 200}));
+        QTRY_COMPARE(snapshot(*engine.registry(), QStringLiteral("3A #3/CH/ADC")).values, QVector<qint64>({100, 200}));
+
+        /* Откуда устройство, сказано именем порта, без выдуманного адреса. */
+        QStringList origins;
+
+        for (int i = 0; i < engine.registry()->deviceCount(); i++) {
+            origins.append(engine.registry()->device(i).origin);
+        }
+
+        origins.sort();
+        QCOMPARE(origins, QStringList({QStringLiteral("com:COM3"), QStringLiteral("com:COM4")}));
+
+        /* Один порт закрыли руками - захват идёт; второй закрылся сам - захват остановлен. */
+        engine.closeSerial(QStringLiteral("COM3"));
+        QVERIFY(engine.captureState() == Engine::CaptureState::Running);
+
+        FakePort *last = ports.value(QStringLiteral("COM4"));
+
+        QMetaObject::invokeMethod(last, [last] { last->close(); }, Qt::BlockingQueuedConnection);
+        QTRY_VERIFY(!engine.sourcesActive());
+        QVERIFY(engine.captureState() == Engine::CaptureState::Stopped);
+
+        /* Захват из портов сохраняется и открывается как любой другой. */
+        QTemporaryDir dir;
+        const QString path = dir.filePath(QStringLiteral("serial.umrec"));
+        QString error;
+
+        QVERIFY2(engine.saveCapture(path, &error), qPrintable(error));
+
+        Engine reader;
+
+        QVERIFY2(reader.openCapture(path, &error), qPrintable(error));
+        QCOMPARE(reader.registry()->deviceCount(), 2);
+        QCOMPARE(snapshot(*reader.registry(), QStringLiteral("3A/CH/ADC")).values, QVector<qint64>({100, 200}));
+        QCOMPARE(snapshot(*reader.registry(), QStringLiteral("3A #3/CH/ADC")).values, QVector<qint64>({100, 200}));
     }
 };
 

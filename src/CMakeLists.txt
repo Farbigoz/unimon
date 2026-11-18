@@ -47,6 +47,8 @@ add_library(unimon_io STATIC
     io/pcapapi.h
     io/hsrsource.cpp
     io/hsrsource.h
+    io/serialsource.cpp
+    io/serialsource.h
     io/adapterwatcher.cpp
     io/adapterwatcher.h
     io/recorder.cpp
@@ -55,7 +57,7 @@ add_library(unimon_io STATIC
     io/mcpserver.h
 )
 target_include_directories(unimon_io PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(unimon_io PUBLIC ${UNIMON_QT}::Core ${UNIMON_QT}::Network unimon_core)
+target_link_libraries(unimon_io PUBLIC ${UNIMON_QT}::Core ${UNIMON_QT}::Network ${UNIMON_QT}::SerialPort unimon_core)
 if(WIN32)
     target_link_libraries(unimon_io PRIVATE ws2_32)
 endif()

@@ -13,8 +13,8 @@ option(UNIMON_BUILD_TESTS "Собирать тесты" ON)
 option(UNIMON_BUILD_TOOLS "Собирать вспомогательные утилиты (имитатор)" ON)
 option(UNIMON_DEPLOY_QT "Windows: копировать библиотеки Qt рядом с приложением" ON)
 
-find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Core Gui Widgets Network)
-find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Core Gui Widgets Network)
+find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Core Gui Widgets Network SerialPort)
+find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Core Gui Widgets Network SerialPort)
 set(UNIMON_QT Qt${QT_VERSION_MAJOR})
 
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
