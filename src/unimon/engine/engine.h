@@ -18,6 +18,7 @@
 #include "unimon/core/ingest.h"
 #include "unimon/core/marks.h"
 #include "unimon/core/registry.h"
+#include "unimon/io/recorder.h"
 
 #include <QLockFile>
 #include <QObject>
@@ -56,7 +57,11 @@ public:
      */
     MarkStore *marks() { return &m_marks; }
 
-    /* Файл, в который сейчас пишутся метки; пусто - метки только в памяти. */
+    /*
+     * Файл, в который сейчас пишутся метки; пусто - метки только в памяти. У
+     * захвата из нескольких файлов - файл меток первого файла, а метки
+     * раскладываются по файлам меток всех файлов (см. openCaptures).
+     */
     QString marksFile() const { return m_marksPath; }
     const Ingest *ingest() const { return &m_ingest; }
 
@@ -108,8 +113,17 @@ public:
      */
     bool hasUnsavedCapture() const;
 
-    /* Файл открытого захвата; пусто, если захват не из файла. */
+    /*
+     * Файл открытого захвата; пусто, если захват не из файла. У захвата из
+     * нескольких файлов - первый по времени.
+     */
     QString captureFile() const { return m_capturePath; }
+
+    /* Все файлы открытого захвата по времени; пусто, если захват не из файла. */
+    QStringList captureFiles() const;
+
+    /* Файлы открытого захвата с их местом на оси (см. planCaptureFiles); пусто, если захват не из файла. */
+    QVector<CapturePart> captureParts() const { return m_parts; }
 
     /* Когда начат захват, мс от 1970 (UTC); 0, если захвата нет. */
     qint64 captureStartWallMs() const { return m_startWallMs; }
@@ -130,7 +144,26 @@ public:
      */
     bool openCapture(const QString &path, QString *error = nullptr);
 
-    /* Копирует захват в файл; идущий захват при этом продолжается. */
+    /*
+     * То же для нескольких последовательных файлов, открытых как один захват
+     * (архив, нарезанный по времени, или захваты, сохранённые один за другим):
+     * файлы встают на общую ось по времени начала записи, см. planCaptureFiles.
+     * Перекрывающиеся по времени файлы и повтор файла - ошибка, состояние тогда
+     * не меняется. Оборванный файл в середине показывается до места порчи, дальше
+     * идёт следующий; замечание - в captureNote(). Один файл - то же, что
+     * openCapture.
+     *
+     * Метки читаются из файлов меток всех файлов и ведутся в них же (PartMarks):
+     * новая метка пишется в файл меток того файла, в который попадает. Описание
+     * захвата из нескольких файлов при правке пишется в первый файл.
+     */
+    bool openCaptures(const QStringList &paths, QString *error = nullptr);
+
+    /*
+     * Копирует захват в файл; идущий захват при этом продолжается. Захват из
+     * нескольких файлов пишется одним файлом (writeMergedCapture) вместе с общим
+     * файлом меток, и дальше он - захват из этого одного файла.
+     */
     bool saveCapture(const QString &path, QString *error = nullptr);
 
 signals:
@@ -163,10 +196,14 @@ private:
     /* Пишет метки в файл path; пустое хранилище файл убирает, чтобы не оставлять чужих меток. */
     bool writeMarks(const QString &path, QString *error);
 
+    /* Сохраняет захват из нескольких файлов одним файлом path и переходит на него. */
+    bool saveMerged(const QString &path, QString &error);
+
     Registry m_registry;
     Ingest m_ingest;
     MarkStore m_marks;
     QString m_marksPath;
+    PartMarks m_partMarks;     // у захвата из нескольких файлов: метки по файлам частей
     bool m_marksQuiet = false; // идёт загрузка меток: в файл их писать не надо
 
     std::unique_ptr<SourceSet> m_sources;
@@ -183,6 +220,7 @@ private:
     qint64 m_startWallMs = 0;
     QString m_tempPath;
     QString m_capturePath;
+    QVector<CapturePart> m_parts; // файлы открытого захвата
     QString m_recordError;
     QString m_captureNote;
 

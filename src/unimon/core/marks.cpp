@@ -3,10 +3,12 @@
 #include "unimon/core/timeformat.h"
 
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSaveFile>
 #include <QSet>
+#include <QStringList>
 
 #include <algorithm>
 
@@ -328,6 +330,173 @@ bool MarkStore::load(const QString &path, QString *error)
 QString MarkStore::markFileFor(const QString &capturePath)
 {
     return capturePath + QStringLiteral(".marks.json");
+}
+
+void MarkStore::assign(const QVector<Mark> &marks, const QString &note, const int nextId)
+{
+    QSet<int> ids;
+    int maxId = 0;
+
+    m_marks.clear();
+
+    for (Mark mark : marks) {
+        if (mark.id <= 0 || ids.contains(mark.id)) {
+            continue;
+        }
+
+        ids.insert(mark.id);
+        maxId = qMax(maxId, mark.id);
+        normalize(mark);
+        m_marks.append(mark);
+    }
+
+    m_note = note;
+    m_nextId = qMax(maxId + 1, nextId);
+    sort();
+    emit changed();
+}
+
+QString PartMarks::load(const QVector<Part> &parts, MarkStore *store)
+{
+    QStringList problems;
+    QStringList notes;
+    int withNote = 0;
+
+    clear();
+    store->clear();
+
+    for (int i = 0; i < parts.size(); i++) {
+        State state;
+        MarkStore file;
+
+        state.part = parts[i];
+        state.marksPath = MarkStore::markFileFor(parts[i].capturePath);
+
+        if (QFile::exists(state.marksPath)) {
+            QString error;
+
+            if (!file.load(state.marksPath, &error)) {
+                /* Испорченный файл меток не трогаем и поверх него не пишем. */
+                state.writable = false;
+                problems.append(QStringLiteral("метки %1 не прочитаны: %2")
+                                    .arg(QFileInfo(parts[i].capturePath).fileName(), error));
+            }
+        }
+
+        state.note = file.note();
+        state.nextId = file.nextId();
+        state.written = file.toJson();
+
+        for (const Mark &mark : file.marks()) {
+            Mark shifted = mark;
+
+            shifted.start += parts[i].offsetUs;
+            shifted.end += parts[i].offsetUs;
+            m_origin.insert(store->add(shifted), qMakePair(i, mark.id));
+        }
+
+        if (!state.note.isEmpty()) {
+            withNote++;
+            notes.append(QStringLiteral("%1: %2").arg(QFileInfo(parts[i].capturePath).fileName(), state.note));
+        }
+
+        m_parts.append(state);
+    }
+
+    /* Описание одной части показывается как есть, без имени файла. */
+    if (withNote == 1) {
+        for (const State &state : qAsConst(m_parts)) {
+            if (!state.note.isEmpty()) {
+                m_note = state.note;
+            }
+        }
+    } else {
+        m_note = notes.join(QLatin1Char('\n'));
+    }
+
+    store->setNote(m_note);
+
+    return problems.join(QStringLiteral("; "));
+}
+
+int PartMarks::partFor(const TimeUs start) const
+{
+    int found = 0;
+
+    for (int i = 0; i < m_parts.size(); i++) {
+        if (m_parts[i].part.offsetUs <= start) {
+            found = i;
+        }
+    }
+
+    return found;
+}
+
+bool PartMarks::save(const MarkStore &store, QString *error)
+{
+    QVector<QVector<Mark>> perPart(m_parts.size());
+    QHash<int, QPair<int, int>> origin;
+
+    if (m_parts.isEmpty()) {
+        return true;
+    }
+
+    for (const Mark &mark : store.marks()) {
+        const int index = partFor(mark.start);
+        State &state = m_parts[index];
+        const auto known = m_origin.constFind(mark.id);
+        Mark local = mark;
+
+        local.start -= state.part.offsetUs;
+        local.end -= state.part.offsetUs;
+        local.id = (known != m_origin.constEnd() && known->first == index) ? known->second : state.nextId++;
+        origin.insert(mark.id, qMakePair(index, local.id));
+        perPart[index].append(local);
+    }
+
+    m_origin = origin;
+
+    if (store.note() != m_note) {
+        m_note = store.note();
+
+        for (int i = 0; i < m_parts.size(); i++) {
+            m_parts[i].note = (i == 0) ? m_note : QString();
+        }
+    }
+
+    for (int i = 0; i < m_parts.size(); i++) {
+        State &state = m_parts[i];
+        MarkStore file;
+
+        if (!state.writable) {
+            continue;
+        }
+
+        file.assign(perPart[i], state.note, state.nextId);
+
+        const QJsonObject json = file.toJson();
+
+        if (json == state.written) {
+            continue;
+        }
+
+        if (file.isEmpty()) {
+            QFile::remove(state.marksPath);
+        } else if (!file.save(state.marksPath, error)) {
+            return false;
+        }
+
+        state.written = json;
+    }
+
+    return true;
+}
+
+void PartMarks::clear()
+{
+    m_parts.clear();
+    m_origin.clear();
+    m_note.clear();
 }
 
 } // namespace um

@@ -4,6 +4,7 @@
  * время приёма каждой датаграммы было известно точно.
  */
 
+#include "testcapture.h"
 #include "testschema.h"
 
 #include "unimon/engine/player.h"
@@ -210,6 +211,74 @@ private slots:
         player.close();
         QVERIFY(!player.isOpen());
         QVERIFY(player.signalPaths().isEmpty());
+    }
+
+    void severalFilesAsOne()
+    {
+        using testcapture::kStep;
+        using testcapture::kWall;
+        using testcapture::writeCapture;
+
+        QTemporaryDir dir;
+        const QString a = dir.filePath(QStringLiteral("a.umrec"));
+        const QString b = dir.filePath(QStringLiteral("b.umrec"));
+        const QString overlap = dir.filePath(QStringLiteral("overlap.umrec"));
+        const QString adc = testcapture::kAdc;
+        const QString device = testcapture::kDevice;
+        testcapture::Stream stream;
+        Player player;
+        QString error;
+
+        /* Архив нарезан хостом: b начат там, где кончился a; схема - только в a. */
+        QVERIFY(writeCapture(a, kStart, kWall, stream.schema(kStart, kSec) + stream.data(kStart, kStart + 10 * kSec, kSec)));
+        QVERIFY(writeCapture(b, kStart + 10 * kSec, kWall + 10001,
+                             stream.data(kStart + 10 * kSec, kStart + 20 * kSec, 11 * kSec)));
+
+        MarkStore marks;
+
+        marks.add(Mark());
+        marks.setNote(QStringLiteral("стенд 2"));
+        QVERIFY(marks.save(MarkStore::markFileFor(a)));
+
+        Mark late;
+
+        late.start = 2 * kSec;
+        late.text = QStringLiteral("в b");
+        marks.clear();
+        marks.add(late);
+        QVERIFY(marks.save(MarkStore::markFileFor(b)));
+
+        QVERIFY2(player.open(QStringList{b, a}, &error), qPrintable(error));
+        QCOMPARE(player.files(), QStringList({a, b}));
+        QCOMPARE(player.file(), a);
+        QCOMPARE(player.duration(), 19 * kSec + 9 * kStep);
+        QCOMPARE(player.originWallMs(), kWall);
+        QVERIFY2(player.fileNote().isEmpty(), qPrintable(player.fileNote()));
+
+        player.seek(15 * kSec);
+        QCOMPARE(player.value(adc).raw, qint64(150));
+        QCOMPARE(player.value(adc).timeUs, 15 * kSec);
+        QCOMPARE(player.device(device).link, LinkState::Live);
+        QCOMPARE(player.device(device).restarts, quint32(0));
+
+        const QVector<Player::DeviceTimeline> timeline = player.timeline();
+
+        QCOMPARE(timeline.size(), 1);
+        QCOMPARE(timeline[0].reception.size(), 1);
+        QVERIFY(timeline[0].restarts.isEmpty());
+
+        /* Метки обоих файлов на общей оси, описание - одного файла. */
+        QCOMPARE(player.marks().size(), 2);
+        QCOMPARE(player.marks()[1].start, 12 * kSec);
+        QCOMPARE(player.marks()[1].text, QStringLiteral("в b"));
+        QVERIFY(player.marks()[0].id != player.marks()[1].id);
+        QCOMPARE(player.note(), QStringLiteral("стенд 2"));
+
+        /* Перекрывающиеся файлы не открываются, открытый архив остаётся. */
+        QVERIFY(writeCapture(overlap, kStart + 2 * kSec, kWall + 2000, stream.data(kStart + 2 * kSec, kStart + 3 * kSec, kSec)));
+        QVERIFY(!player.open(QStringList{a, overlap}, &error));
+        QVERIFY2(error.contains(QStringLiteral("перекрываются")), qPrintable(error));
+        QCOMPARE(player.files(), QStringList({a, b}));
     }
 
     void exportCsv()

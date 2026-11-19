@@ -187,9 +187,11 @@ void Engine::beginCapture(const TimeUs originMono, const QString &recordError)
     m_registry.setOriginWallMs(m_startWallMs);
     m_saved = false;
     m_capturePath.clear();
+    m_parts.clear();
     m_recordError = recordError;
     m_captureNote.clear();
     m_marksPath.clear();
+    m_partMarks.clear();
     m_marks.clear();
     m_acceptLive = true;
     m_state = CaptureState::Running;
@@ -398,9 +400,11 @@ void Engine::clearCapture()
     m_acceptLive = false;
     m_startWallMs = 0;
     m_capturePath.clear();
+    m_parts.clear();
     m_recordError.clear();
     m_captureNote.clear();
     m_marksPath.clear();
+    m_partMarks.clear();
     m_marks.clear();
     m_state = CaptureState::Empty;
     QFile::remove(m_tempPath);
@@ -410,8 +414,15 @@ void Engine::clearCapture()
 
 bool Engine::openCapture(const QString &path, QString *error)
 {
-    /* Сначала проверяем, что это захват: не открывшийся файл ничего не меняет. */
-    if (!RecordReader().open(path, error)) {
+    return openCaptures(QStringList{path}, error);
+}
+
+bool Engine::openCaptures(const QStringList &paths, QString *error)
+{
+    /* Сначала проверяем, что это захват и файлы складываются: не открывшийся захват ничего не меняет. */
+    QVector<CapturePart> parts;
+
+    if (!planCaptureFiles(paths, &parts, error)) {
         return false;
     }
 
@@ -422,7 +433,7 @@ bool Engine::openCapture(const QString &path, QString *error)
 
     CaptureFileInfo info;
 
-    if (!loadCaptureFile(path, &m_registry, &m_ingest, &info, error)) {
+    if (!loadCaptureParts(parts, &m_registry, &m_ingest, &info, error)) {
         return false;
     }
 
@@ -432,20 +443,46 @@ bool Engine::openCapture(const QString &path, QString *error)
      */
     m_sources->io([this] { m_sources->writer()->forgetSchemas(); });
 
+    const bool several = info.parts.size() > 1;
+
     m_startWallMs = info.startWallMs;
-    m_capturePath = path;
+    m_parts = info.parts;
+    m_capturePath = m_parts.first().path;
     m_recordError.clear();
-    m_captureNote = info.damaged ? QStringLiteral("файл оборван или испорчен, показано то, что прочиталось: %1 датаграмм")
-                                       .arg(info.datagrams)
-                                 : QString();
+
+    if (several) {
+        m_captureNote = damagedPartsNote(m_parts);
+    } else {
+        m_captureNote = info.damaged ? QStringLiteral("файл оборван или испорчен, показано то, что прочиталось: %1 датаграмм")
+                                           .arg(info.datagrams)
+                                     : QString();
+    }
+
     m_state = CaptureState::File;
 
     /* Метки открытого захвата - из файла рядом с ним; дальше они туда же и пишутся. */
     m_marksPath.clear();
+    m_partMarks.clear();
     m_marks.clear();
-    m_marksPath = MarkStore::markFileFor(path);
+    m_marksPath = MarkStore::markFileFor(m_capturePath);
 
-    if (QFileInfo::exists(m_marksPath)) {
+    if (several) {
+        QVector<PartMarks::Part> marksParts;
+
+        for (const CapturePart &part : qAsConst(m_parts)) {
+            marksParts.append({part.path, part.offsetUs});
+        }
+
+        m_marksQuiet = true;
+
+        const QString marksNote = m_partMarks.load(marksParts, &m_marks);
+
+        m_marksQuiet = false;
+
+        if (!marksNote.isEmpty()) {
+            m_captureNote += (m_captureNote.isEmpty() ? QString() : QStringLiteral("; ")) + marksNote;
+        }
+    } else if (QFileInfo::exists(m_marksPath)) {
         QString marksError;
 
         m_marksQuiet = true;
@@ -465,6 +502,17 @@ bool Engine::openCapture(const QString &path, QString *error)
     return true;
 }
 
+QStringList Engine::captureFiles() const
+{
+    QStringList files;
+
+    for (const CapturePart &part : m_parts) {
+        files.append(part.path);
+    }
+
+    return files;
+}
+
 void Engine::onMarksChanged()
 {
     if (m_marksQuiet || m_marksPath.isEmpty()) {
@@ -472,8 +520,9 @@ void Engine::onMarksChanged()
     }
 
     QString error;
+    const bool ok = (m_partMarks.partCount() > 1) ? m_partMarks.save(m_marks, &error) : writeMarks(m_marksPath, &error);
 
-    if (!writeMarks(m_marksPath, &error)) {
+    if (!ok) {
         m_captureNote = QStringLiteral("метки не сохранены: %1").arg(error);
         emit captureChanged();
     }
@@ -499,6 +548,8 @@ bool Engine::saveCapture(const QString &path, QString *error)
     } else if (m_state != CaptureState::File && !m_recordError.isEmpty()) {
         /* Во временном файле не то, что на экране: только начало захвата или вовсе прежний захват. */
         text = QStringLiteral("захват не записывался на диск (%1)").arg(m_recordError);
+    } else if (m_state == CaptureState::File && m_parts.size() > 1) {
+        ok = saveMerged(path, text);
     } else {
         const QString source = (m_state == CaptureState::File) ? m_capturePath : m_tempPath;
 
@@ -543,6 +594,46 @@ bool Engine::saveCapture(const QString &path, QString *error)
     }
 
     return ok;
+}
+
+bool Engine::saveMerged(const QString &path, QString &error)
+{
+    if (!writeMergedCapture(m_parts, path, &error)) {
+        return false;
+    }
+
+    const QString marksPath = MarkStore::markFileFor(path);
+    QString marksError;
+
+    if (!writeMarks(marksPath, &marksError)) {
+        error = QStringLiteral("захват сохранён, но метки записать не удалось: %1").arg(marksError);
+        return false;
+    }
+
+    /*
+     * Дальше это захват из одного сохранённого файла - такой же, каким он откроется
+     * из него: та же ось, те же метки, файл цел.
+     */
+    CapturePart merged;
+
+    merged.path = path;
+    merged.startWallMs = m_parts.first().startWallMs;
+    merged.startMonoUs = m_parts.first().startMonoUs;
+    merged.durationUs = m_registry.now();
+
+    for (const CapturePart &part : qAsConst(m_parts)) {
+        merged.datagrams += part.datagrams;
+    }
+
+    m_parts = {merged};
+    m_capturePath = path;
+    m_marksPath = marksPath;
+    m_partMarks.clear();
+    m_captureNote.clear();
+
+    emit captureChanged();
+
+    return true;
 }
 
 bool Engine::hasUnsavedCapture() const

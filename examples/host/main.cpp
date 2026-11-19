@@ -2,12 +2,13 @@
  * Пример программы-хоста на unimon::engine.
  *
  *   unimon_host_example live --udp 12345 [--archive D:/arch] [--split-min 60] [--watch 3A/CH/STATE ...]
- *   unimon_host_example play D:/arch/run_2026-11-19_14-00-00.umrec [--speed 10]
+ *   unimon_host_example play D:/arch/run_2026-11-19_14-00-00.umrec [D:/arch/run_2026-11-19_15-00-00.umrec ...] [--speed 10]
  *
  * live - живой приём: печатает состояние связи, перезапуски и значения
  *        отслеживаемых сигналов, пишет архив и сам нарезает его по времени;
  *        при потере связи ставит метку в архив (журнал ведёт хост, не библиотека).
- * play - воспроизведение архива с печатью тех же событий.
+ * play - воспроизведение архива с печатью тех же событий; несколько файлов
+ *        нарезки воспроизводятся как один архив.
  */
 
 #include "unimon/engine/monitor.h"
@@ -161,10 +162,13 @@ int play(QCoreApplication &app, const QStringList &args)
     }
 
     double speed = 1.0;
+    QStringList files;
 
-    for (int i = 1; i + 1 < args.size(); i++) {
-        if (args[i] == "--speed") {
+    for (int i = 0; i < args.size(); i++) {
+        if (args[i] == "--speed" && i + 1 < args.size()) {
             speed = args[++i].toDouble();
+        } else {
+            files.append(args[i]);
         }
     }
 
@@ -173,12 +177,15 @@ int play(QCoreApplication &app, const QStringList &args)
 
     connectPrinting(player, {});
 
-    if (!player->open(args.first(), &error)) {
-        print("файл не открылся: " + error);
+    /* Несколько файлов нарезки - один архив на общей оси; промежутки между файлами - время без связи. */
+    if (!player->open(files, &error)) {
+        print("архив не открылся: " + error);
         return 1;
     }
 
-    print(QStringLiteral("файл: %1, %2 с, начало %3").arg(player->file()).arg(player->duration() / 1000000.0)
+    print(QStringLiteral("архив: %1, %2 с, начало %3")
+              .arg(player->files().join(QStringLiteral(" + ")))
+              .arg(player->duration() / 1000000.0)
               .arg(QDateTime::fromMSecsSinceEpoch(player->originWallMs()).toString(Qt::ISODate)));
 
     for (const Player::DeviceTimeline &line : player->timeline()) {
@@ -209,7 +216,7 @@ int main(int argc, char *argv[])
 
     if (args.isEmpty() || (args.first() != "live" && args.first() != "play")) {
         print("unimon_host_example live --udp 12345 [--archive DIR] [--split-min 60] [--watch PATH ...]");
-        print("unimon_host_example play FILE.umrec [--speed 10]");
+        print("unimon_host_example play FILE.umrec [FILE.umrec ...] [--speed 10]");
         return 1;
     }
 

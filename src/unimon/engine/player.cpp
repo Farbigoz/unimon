@@ -14,7 +14,14 @@ Player::Player(QObject *parent) : StateView(parent), m_ingest(&m_registry)
 
 bool Player::open(const QString &path, QString *error)
 {
-    if (!RecordReader().open(path, error)) {
+    return open(QStringList{path}, error);
+}
+
+bool Player::open(const QStringList &paths, QString *error)
+{
+    QVector<CapturePart> parts;
+
+    if (!planCaptureFiles(paths, &parts, error)) {
         return false;
     }
 
@@ -22,22 +29,48 @@ bool Player::open(const QString &path, QString *error)
 
     CaptureFileInfo info;
 
-    if (!loadCaptureFile(path, &m_registry, &m_ingest, &info, error)) {
+    if (!loadCaptureParts(parts, &m_registry, &m_ingest, &info, error)) {
         return false;
     }
 
-    m_file = path;
+    const bool several = info.parts.size() > 1;
+
+    m_files.clear();
+
+    for (const CapturePart &part : qAsConst(info.parts)) {
+        m_files.append(part.path);
+    }
+
     m_duration = info.durationUs;
     m_position = 0;
-    m_fileNote = info.damaged
-                     ? QStringLiteral("файл оборван или испорчен, прочитано %1 датаграмм").arg(info.datagrams)
-                     : QString();
+
+    if (several) {
+        m_fileNote = damagedPartsNote(info.parts);
+    } else {
+        m_fileNote = info.damaged
+                         ? QStringLiteral("файл оборван или испорчен, прочитано %1 датаграмм").arg(info.datagrams)
+                         : QString();
+    }
 
     m_marks.clear();
 
-    const QString marksPath = MarkStore::markFileFor(path);
+    const QString marksPath = MarkStore::markFileFor(m_files.first());
 
-    if (QFileInfo::exists(marksPath)) {
+    if (several) {
+        /* Метки всех файлов на общей оси; Player их только читает. */
+        QVector<PartMarks::Part> marksParts;
+        PartMarks partMarks;
+
+        for (const CapturePart &part : qAsConst(info.parts)) {
+            marksParts.append({part.path, part.offsetUs});
+        }
+
+        const QString marksNote = partMarks.load(marksParts, &m_marks);
+
+        if (!marksNote.isEmpty()) {
+            m_fileNote += (m_fileNote.isEmpty() ? QString() : QStringLiteral("; ")) + marksNote;
+        }
+    } else if (QFileInfo::exists(marksPath)) {
         QString marksError;
 
         if (!m_marks.load(marksPath, &marksError)) {
@@ -84,7 +117,7 @@ void Player::close()
     m_registry.reset();
     m_ingest.reset(false);
     m_marks.clear();
-    m_file.clear();
+    m_files.clear();
     m_fileNote.clear();
     m_duration = 0;
     m_position = 0;

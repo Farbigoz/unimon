@@ -31,7 +31,19 @@ class CaptureQuery : public QObject
     Q_OBJECT
 
 public:
+    /* Файл, из которого открыт захват; у захвата из нескольких файлов - каждый из них. */
+    struct File {
+        QString path;
+        TimeUs startUs = 0; // начало файла на оси захвата
+        TimeUs endUs = 0;   // последняя датаграмма файла на оси захвата
+        bool damaged = false;
+    };
+
     CaptureQuery(const Registry *registry, MarkStore *marks, QObject *parent = nullptr);
+
+    /* Файлы открытого захвата для capture_info, по времени; пусто - захват не из файла. */
+    void setFiles(const QVector<File> &files) { m_files = files; }
+    QVector<File> files() const { return m_files; }
 
     /* Описания инструментов в формате MCP tools/list: name, description, inputSchema. */
     static QJsonArray tools();
@@ -54,6 +66,7 @@ private:
     const Registry *m_registry;
     MarkStore *m_marks;
     QString m_blocked;
+    QVector<File> m_files;
 };
 
 } // namespace um

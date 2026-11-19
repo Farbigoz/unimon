@@ -280,6 +280,7 @@ private slots:
         QCOMPARE(num(r.value(QStringLiteral("marks"))), qint64(1));
         QCOMPARE(num(r.value(QStringLiteral("history_samples"))), qint64(18));
         QCOMPARE(num(r.value(QStringLiteral("history_trimmed"))), qint64(0));
+        QVERIFY(r.value(QStringLiteral("files")).toArray().isEmpty());
         QCOMPARE(devices.size(), 1);
 
         const QJsonObject d = devices[0].toObject();
@@ -318,6 +319,26 @@ private slots:
         QVERIFY(num(d.value(QStringLiteral("receive_spans_total"))) > 50);
         QCOMPARE(d.value(QStringLiteral("receive_spans")).toArray().size(), 50);
         QVERIFY(d.value(QStringLiteral("receive_spans_truncated")).toBool());
+    }
+
+    void captureInfoListsFiles()
+    {
+        Fixture f;
+
+        /* Захват из двух файлов архива: между ними 5 с без записи, второй оборван. */
+        f.query.setFiles({{QStringLiteral("D:/arch/run_14.umrec"), 0, 8 * kSec, false},
+                          {QStringLiteral("D:/arch/run_15.umrec"), 13 * kSec, 20 * kSec, true}});
+
+        const QJsonArray files = f.ok(QStringLiteral("capture_info")).value(QStringLiteral("files")).toArray();
+
+        QCOMPARE(files.size(), 2);
+        QCOMPARE(files[0].toObject().value(QStringLiteral("path")).toString(), QStringLiteral("D:/arch/run_14.umrec"));
+        QCOMPARE(num(files[0].toObject().value(QStringLiteral("start_us"))), qint64(0));
+        QCOMPARE(num(files[0].toObject().value(QStringLiteral("end_us"))), qint64(8 * kSec));
+        QVERIFY(!files[0].toObject().value(QStringLiteral("damaged")).toBool());
+        QCOMPARE(files[1].toObject().value(QStringLiteral("path")).toString(), QStringLiteral("D:/arch/run_15.umrec"));
+        QCOMPARE(num(files[1].toObject().value(QStringLiteral("start_us"))), qint64(13 * kSec));
+        QVERIFY(files[1].toObject().value(QStringLiteral("damaged")).toBool());
     }
 
     void listSignals()

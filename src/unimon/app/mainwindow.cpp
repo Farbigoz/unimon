@@ -80,11 +80,13 @@ QString withSuffix(const QString &path, const QString &suffix)
     return path.endsWith(suffix, Qt::CaseInsensitive) ? path : path + suffix;
 }
 
-/* Первый локальный файл из перетаскиваемого, если это захват или рабочее пространство. */
-QString droppedFile(const QMimeData *mime)
+/* Локальные файлы из перетаскиваемого, которые захваты или рабочие пространства. */
+QStringList droppedFiles(const QMimeData *mime)
 {
+    QStringList paths;
+
     if (!mime->hasUrls()) {
-        return QString();
+        return paths;
     }
 
     const QList<QUrl> urls = mime->urls();
@@ -93,11 +95,43 @@ QString droppedFile(const QMimeData *mime)
         const QString path = url.toLocalFile();
 
         if (path.endsWith(kCaptureSuffix, Qt::CaseInsensitive) || path.endsWith(kWorkspaceSuffix, Qt::CaseInsensitive)) {
-            return path;
+            paths.append(path);
         }
     }
 
-    return QString();
+    return paths;
+}
+
+/* "3 файла", "5 файлов", "21 файл". */
+QString filesCount(const int n)
+{
+    if (n % 10 == 1 && n % 100 != 11) {
+        return QStringLiteral("%1 файл").arg(n);
+    }
+
+    if (n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14)) {
+        return QStringLiteral("%1 файла").arg(n);
+    }
+
+    return QStringLiteral("%1 файлов").arg(n);
+}
+
+/* "из 3 файлов", "из 21 файла". */
+QString fromFilesCount(const int n)
+{
+    return (n % 10 == 1 && n % 100 != 11) ? QStringLiteral("из %1 файла").arg(n) : QStringLiteral("из %1 файлов").arg(n);
+}
+
+/* Имя захвата для заголовка: "a.umrec", у нескольких файлов - "a.umrec + 3 файла". */
+QString captureName(const QStringList &files)
+{
+    QString name = QFileInfo(files.value(0)).fileName();
+
+    if (files.size() > 1) {
+        name += QStringLiteral(" + ") + filesCount(files.size() - 1);
+    }
+
+    return name;
 }
 
 } // namespace
@@ -240,6 +274,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     resizeDocks({sourcesDock, signalsDock}, {330, 570}, Qt::Vertical);
 
     m_capture = new QLabel;
+    m_capture->setObjectName(QStringLiteral("captureState"));
     m_totals = new QLabel;
     statusBar()->addWidget(m_capture);
     m_agent = new QLabel;
@@ -400,6 +435,13 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     connect(qApp, &QGuiApplication::commitDataRequest, this, [this] { saveSession(); });
 
     connect(m_engine, &Engine::captureChanged, this, [this] {
+        QVector<CaptureQuery::File> files;
+
+        for (const CapturePart &part : m_engine->captureParts()) {
+            files.append({part.path, part.offsetUs, part.endUs(), part.damaged});
+        }
+
+        m_query->setFiles(files);
         updateTitle();
         updateCaptureActions();
         updateAgentState();
@@ -873,9 +915,14 @@ bool MainWindow::saveWorkspaceFile(const QString &path, QString *error)
 
 bool MainWindow::openCaptureFile(const QString &path, QString *error)
 {
+    return openCaptureFiles(QStringList{path}, error);
+}
+
+bool MainWindow::openCaptureFiles(const QStringList &paths, QString *error)
+{
     QApplication::setOverrideCursor(Qt::WaitCursor);
 
-    const bool ok = m_engine->openCapture(path, error);
+    const bool ok = m_engine->openCaptures(paths, error);
 
     QApplication::restoreOverrideCursor();
 
@@ -883,7 +930,7 @@ bool MainWindow::openCaptureFile(const QString &path, QString *error)
         return false;
     }
 
-    m_session.captureDir = QFileInfo(path).absolutePath();
+    m_session.captureDir = QFileInfo(m_engine->captureFile()).absolutePath();
 
     /* Запись показывается целиком, как захват логического анализатора. */
     for (int i = 0; i < m_tabs->count(); i++) {
@@ -909,6 +956,35 @@ bool MainWindow::saveCaptureFile(const QString &path, QString *error)
     statusBar()->showMessage(QStringLiteral("Захват сохранён: %1").arg(QDir::toNativeSeparators(path)), kMessageMs);
 
     return true;
+}
+
+void MainWindow::openFiles(const QStringList &paths)
+{
+    /* Рабочее пространство из списка открывается само по себе, файлы захвата - одним захватом. */
+    QStringList captures;
+
+    for (const QString &path : paths) {
+        if (path.endsWith(kWorkspaceSuffix, Qt::CaseInsensitive)) {
+            openFile(path);
+        } else {
+            captures.append(path);
+        }
+    }
+
+    if (captures.size() == 1) {
+        openFile(captures.first());
+    }
+
+    if (captures.size() <= 1 || !confirmErase()) {
+        return;
+    }
+
+    QString error;
+
+    if (!openCaptureFiles(captures, &error)) {
+        QMessageBox::warning(this, QStringLiteral("unimon"),
+                             QStringLiteral("Не удалось открыть захват %1:\n%2").arg(fromFilesCount(captures.size()), error));
+    }
 }
 
 void MainWindow::openFile(const QString &path)
@@ -985,10 +1061,12 @@ void MainWindow::saveSession()
 void MainWindow::askOpenCapture()
 {
     const QString dir = m_session.captureDir.isEmpty() ? defaultDir() : m_session.captureDir;
-    const QString path = QFileDialog::getOpenFileName(this, QStringLiteral("Открыть захват"), dir, captureFilter());
 
-    if (!path.isEmpty()) {
-        openFile(path);
+    /* Несколько файлов - архив, нарезанный по времени: они открываются одним захватом. */
+    const QStringList paths = QFileDialog::getOpenFileNames(this, QStringLiteral("Открыть захват"), dir, captureFilter());
+
+    if (!paths.isEmpty()) {
+        openFiles(paths);
     }
 }
 
@@ -1252,7 +1330,7 @@ void MainWindow::updateTitle()
     }
 
     if (!m_engine->captureFile().isEmpty()) {
-        title += QStringLiteral(" — ") + QFileInfo(m_engine->captureFile()).fileName();
+        title += QStringLiteral(" — ") + captureName(m_engine->captureFiles());
     }
 
     setWindowTitle(title);
@@ -1327,7 +1405,10 @@ void MainWindow::refresh()
         capture = QStringLiteral("Захват остановлен · %1 · начат %2").arg(length, started);
         break;
     case Engine::CaptureState::File:
-        capture = QStringLiteral("Захват из файла · %1 · записан %2").arg(length, started);
+        capture = QStringLiteral("Захват %1 · %2 · записан %3")
+                      .arg(m_engine->captureParts().size() > 1 ? fromFilesCount(m_engine->captureParts().size())
+                                                                : QStringLiteral("из файла"),
+                           length, started);
         break;
     }
 
@@ -1379,23 +1460,23 @@ void MainWindow::closeEvent(QCloseEvent *event)
 
 void MainWindow::dragEnterEvent(QDragEnterEvent *event)
 {
-    if (!droppedFile(event->mimeData()).isEmpty()) {
+    if (!droppedFiles(event->mimeData()).isEmpty()) {
         event->acceptProposedAction();
     }
 }
 
 void MainWindow::dropEvent(QDropEvent *event)
 {
-    const QString path = droppedFile(event->mimeData());
+    const QStringList paths = droppedFiles(event->mimeData());
 
-    if (path.isEmpty()) {
+    if (paths.isEmpty()) {
         return;
     }
 
     event->acceptProposedAction();
 
     /* Диалог об ошибке не должен держать перетаскивание в проводнике. */
-    QTimer::singleShot(0, this, [this, path] { openFile(path); });
+    QTimer::singleShot(0, this, [this, paths] { openFiles(paths); });
 }
 
 } // namespace um

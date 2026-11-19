@@ -63,6 +63,9 @@ public:
     bool openWorkspaceFile(const QString &path, QString *error = nullptr);
     bool saveWorkspaceFile(const QString &path, QString *error = nullptr);
     bool openCaptureFile(const QString &path, QString *error = nullptr);
+
+    /* Несколько последовательных файлов одним захватом (Engine::openCaptures). */
+    bool openCaptureFiles(const QStringList &paths, QString *error = nullptr);
     bool saveCaptureFile(const QString &path, QString *error = nullptr);
 
     /*
@@ -73,6 +76,13 @@ public:
 
     /* Захват или рабочее пространство - по расширению; об ошибке сообщает окном. */
     void openFile(const QString &path);
+
+    /*
+     * Несколько файлов (выбор в диалоге, перетаскивание, аргументы командной
+     * строки): рабочее пространство открывается само по себе, файлы захвата -
+     * одним захватом. Один файл - то же, что openFile.
+     */
+    void openFiles(const QStringList &paths);
 
     /*
      * Тема всего приложения (светлая или тёмная); графики всех вкладок и

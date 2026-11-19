@@ -16,11 +16,14 @@ int main(int argc, char *argv[])
 
     window.show();
 
-    /* Файл захвата или рабочего пространства можно передать аргументом (в том числе "Открыть с помощью"). */
+    /*
+     * Файл захвата или рабочего пространства можно передать аргументом (в том числе
+     * "Открыть с помощью"); несколько файлов захвата открываются одним захватом.
+     */
     const QStringList args = QApplication::arguments();
 
     if (args.size() > 1) {
-        window.openFile(args.at(1));
+        window.openFiles(args.mid(1));
     }
 
     return QApplication::exec();

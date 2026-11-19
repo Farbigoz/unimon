@@ -3,10 +3,16 @@
  * что и сервер внутри unimon ("Агент -> Сервер MCP для агента").
  *
  *   unimon_mcp capture.umrec [--port 8765]
+ *   unimon_mcp run_14-00.umrec run_15-00.umrec run_16-00.umrec [--port 8765]
+ *
+ * Несколько файлов - последовательные части одного захвата (архив, нарезанный по
+ * времени): они открываются одним захватом на общей оси, как в unimon
+ * (Engine::openCaptures).
  *
  * Нужен там, где окно не запускают: на машине без экрана, в автоматической
  * проверке, для разбора захвата без участия человека. Метки агент пишет в файл
- * меток рядом с захватом - unimon покажет их, когда этот захват откроют.
+ * меток рядом с захватом (у захвата из нескольких файлов - рядом с тем файлом, в
+ * который метка попадает) - unimon покажет их, когда этот захват откроют.
  * Инструмент show здесь ничего не делает: показывать некому.
  */
 
@@ -26,13 +32,17 @@ int main(int argc, char *argv[])
 
     parser.setApplicationDescription(QStringLiteral("MCP server for a unimon capture file"));
     parser.addHelpOption();
-    parser.addPositionalArgument(QStringLiteral("capture"), QStringLiteral("Capture file (.umrec)."));
+    parser.addPositionalArgument(QStringLiteral("capture"),
+                                 QStringLiteral("Capture file (.umrec); several files - consecutive parts of one capture."),
+                                 QStringLiteral("capture..."));
     parser.addOption({QStringLiteral("port"), QStringLiteral("TCP port on 127.0.0.1."), QStringLiteral("port"),
                       QStringLiteral("8765")});
     parser.process(app);
 
-    if (parser.positionalArguments().size() != 1) {
-        std::fprintf(stderr, "usage: unimon_mcp <capture.umrec> [--port N]\n");
+    const QStringList files = parser.positionalArguments();
+
+    if (files.isEmpty()) {
+        std::fprintf(stderr, "usage: unimon_mcp <capture.umrec>... [--port N]\n");
         return 1;
     }
 
@@ -46,12 +56,19 @@ int main(int argc, char *argv[])
     um::Engine engine;
     QString error;
 
-    if (!engine.openCapture(parser.positionalArguments().first(), &error)) {
+    if (!engine.openCaptures(files, &error)) {
         std::fprintf(stderr, "cannot open capture: %s\n", qPrintable(error));
         return 1;
     }
 
     um::CaptureQuery query(engine.registry(), engine.marks());
+    QVector<um::CaptureQuery::File> parts;
+
+    for (const um::CapturePart &part : engine.captureParts()) {
+        parts.append({part.path, part.offsetUs, part.endUs(), part.damaged});
+    }
+
+    query.setFiles(parts);
     um::McpServer server(&query);
 
     if (!server.listen(static_cast<quint16>(port), &error)) {
@@ -66,8 +83,13 @@ int main(int argc, char *argv[])
         }
     });
 
-    std::printf("serving %s on http://127.0.0.1:%d/mcp\n", qPrintable(parser.positionalArguments().first()),
+    std::printf("serving %s on http://127.0.0.1:%d/mcp\n", qPrintable(engine.captureFiles().join(QStringLiteral(" + "))),
                 server.port());
+
+    if (!engine.captureNote().isEmpty()) {
+        std::printf("note: %s\n", qPrintable(engine.captureNote()));
+    }
+
     std::fflush(stdout);
 
     return QCoreApplication::exec();

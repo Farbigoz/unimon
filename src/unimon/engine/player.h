@@ -31,6 +31,7 @@
 #include "unimon/engine/stateview.h"
 
 #include <QElapsedTimer>
+#include <QStringList>
 #include <QTimer>
 
 #include <vector>
@@ -62,15 +63,35 @@ public:
      * тогда остаётся. Оборванный файл открывается до места обрыва, см. fileNote().
      */
     bool open(const QString &path, QString *error = nullptr);
+
+    /*
+     * Открывает несколько последовательных файлов архива как один (например,
+     * архив, нарезанный Monitor::startArchive): файлы встают на общую ось по
+     * времени начала записи, промежуток между ними - время без данных (связь
+     * Silent). Порядок в paths не важен. Перекрывающиеся по времени файлы и повтор
+     * файла - ошибка, открытый раньше архив тогда остаётся. Оборванный файл в
+     * середине читается до места обрыва, дальше идёт следующий (fileNote()).
+     * Позиция - мкс от начала первого файла. См. planCaptureFiles в io/recorder.h.
+     */
+    bool open(const QStringList &paths, QString *error = nullptr);
     void close();
 
-    bool isOpen() const { return !m_file.isEmpty(); }
-    QString file() const { return m_file; }
+    bool isOpen() const { return !m_files.isEmpty(); }
+
+    /* Открытый файл; у архива из нескольких файлов - первый по времени. */
+    QString file() const { return m_files.value(0); }
+
+    /* Все открытые файлы по времени. */
+    QStringList files() const { return m_files; }
 
     /* Замечание к файлу (оборван, метки не прочитаны); пусто, если всё в порядке. */
     QString fileNote() const { return m_fileNote; }
 
-    /* Метки и описание из файла меток рядом с архивом. */
+    /*
+     * Метки и описание из файла меток рядом с архивом. У архива из нескольких
+     * файлов - метки всех файлов, сдвинутые на общую ось и пронумерованные заново
+     * (см. PartMarks в core/marks.h).
+     */
     QVector<Mark> marks() const { return m_marks.marks(); }
     QString note() const { return m_marks.note(); }
 
@@ -144,7 +165,7 @@ private:
     Registry m_registry;
     Ingest m_ingest;
     MarkStore m_marks;
-    QString m_file;
+    QStringList m_files;
     QString m_fileNote;
 
     TimeUs m_duration = 0;

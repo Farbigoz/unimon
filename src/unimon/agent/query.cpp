@@ -158,7 +158,10 @@ QJsonArray buildTools()
 
     tools.append(makeTool(
         QStringLiteral("capture_info"),
-        QStringLiteral("Overview of the open capture: duration (us), user's capture note, number of marks, and per device: "
+        QStringLiteral("Overview of the open capture: duration (us), user's capture note, number of marks, the files the "
+                       "capture was opened from (path, start_us, end_us on the capture axis, damaged; several files of an "
+                       "archive split in time lie one after another on one axis, a gap between them is a period without "
+                       "data; empty for a live capture), and per device: "
                        "name, origin, number of groups and signals, packet counters (packets, lost, duplicates, undecoded), "
                        "number of device restarts and the receive spans (intervals of continuous reception, us; the latest %1 "
                        "are shown, see receive_spans_total). Also the total number of stored samples and how many old samples "
@@ -872,10 +875,20 @@ QJsonObject captureInfo(const Context &c)
                                    {QStringLiteral("receive_spans_truncated"), spans.size() > kSpanLimit}});
     }
 
+    QJsonArray files;
+
+    for (const CaptureQuery::File &file : c.owner->files()) {
+        files.append(QJsonObject{{QStringLiteral("path"), file.path},
+                                 {QStringLiteral("start_us"), file.startUs},
+                                 {QStringLiteral("end_us"), file.endUs},
+                                 {QStringLiteral("damaged"), file.damaged}});
+    }
+
     return QJsonObject{{QStringLiteral("duration_us"), r.now()},
                        {QStringLiteral("capturing"), r.clockRunning()},
                        {QStringLiteral("note"), c.marks.note()},
                        {QStringLiteral("marks"), c.marks.marks().size()},
+                       {QStringLiteral("files"), files},
                        {QStringLiteral("devices"), devices},
                        {QStringLiteral("history_samples"), static_cast<qint64>(r.historySize())},
                        {QStringLiteral("history_trimmed"), static_cast<qint64>(r.historyTrimmed())}};

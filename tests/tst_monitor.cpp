@@ -8,6 +8,7 @@
 
 #include "unimon/engine/monitor.h"
 #include "unimon/engine/player.h"
+#include "unimon/io/recorder.h"
 #include "unimon/io/serialsource.h"
 #include "udiag/udiag_frame.hpp"
 
@@ -496,6 +497,39 @@ private slots:
         QCOMPARE(player.marks().size(), 1);
         QVERIFY(player.marks().first().interval);
         QVERIFY(player.note().isEmpty());
+
+        /*
+         * Оба файла как один архив: файлы писал один процесс, поэтому b встаёт ровно
+         * через разницу монотонных часов начал. Устройство на стыке не перезапускалось,
+         * схемы в начале второго файла ему не мешают.
+         */
+        RecordReader headerA;
+        RecordReader headerB;
+
+        QVERIFY(headerA.open(first));
+        QVERIFY(headerB.open(second));
+
+        QVector<CapturePart> parts;
+
+        QVERIFY2(planCaptureFiles({second, first}, &parts, &error), qPrintable(error));
+        QCOMPARE(parts[1].path, second);
+        QCOMPARE(parts[1].offsetUs, headerB.startMonoUs() - headerA.startMonoUs());
+
+        QVERIFY2(player.open(QStringList{first, second}, &error), qPrintable(error));
+        QCOMPARE(player.files(), QStringList({first, second}));
+        QVERIFY2(player.fileNote().isEmpty(), qPrintable(player.fileNote()));
+
+        const QVector<Value> history = player.history(kState, 0, player.duration());
+
+        QCOMPARE(history.size(), 2);
+        QCOMPARE(history[0].raw, qint64(1));
+        QCOMPARE(history[1].raw, qint64(2));
+        QVERIFY(history[1].timeUs >= parts[1].offsetUs);
+        QCOMPARE(player.device(kDevice).restarts, quint32(0));
+        QCOMPARE(player.device(kDevice).lostPackets, quint64(0));
+        QCOMPARE(player.marks().size(), 2);
+        QCOMPARE(player.note(), QStringLiteral("стенд 2"));
+        QVERIFY(player.marks()[1].start >= parts[1].offsetUs);
     }
 
     void archiveOffAndBadPath()

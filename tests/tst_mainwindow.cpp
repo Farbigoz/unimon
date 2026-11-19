@@ -6,6 +6,7 @@
  * сохраняется снимок окна.
  */
 
+#include "testcapture.h"
 #include "testschema.h"
 
 #include "unimon/engine/engine.h"
@@ -22,6 +23,8 @@
 #include <QCheckBox>
 #include <QDir>
 #include <QMimeData>
+#include <QDropEvent>
+#include <QUrl>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -1619,6 +1622,65 @@ private slots:
             baud(window, b)->setCurrentText(QStringLiteral("115200"));
             window.close();
         }
+    }
+
+    void severalCaptureFilesOpenAsOne()
+    {
+        using testcapture::kSec;
+        using testcapture::kWall;
+        using testcapture::writeCapture;
+
+        QTemporaryDir dir;
+        const QString a = dir.filePath(QStringLiteral("run_14.umrec"));
+        const QString b = dir.filePath(QStringLiteral("run_15.umrec"));
+        const QString c = dir.filePath(QStringLiteral("run_16.umrec"));
+        testcapture::Stream stream;
+        QString error;
+
+        /* Архив, нарезанный по часам: три файла подряд, схема только в первом. */
+        QVERIFY(writeCapture(a, 5 * kSec, kWall, stream.schema(5 * kSec, kSec) + stream.data(5 * kSec, 15 * kSec, kSec)));
+        QVERIFY(writeCapture(b, 15 * kSec, kWall + 10000, stream.data(15 * kSec, 25 * kSec, 11 * kSec)));
+        QVERIFY(writeCapture(c, 25 * kSec, kWall + 20000, stream.data(25 * kSec, 35 * kSec, 21 * kSec)));
+
+        um::MainWindow window;
+
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+        auto *tree = window.findChild<QTreeView *>(QStringLiteral("signalTree"));
+        auto *state = window.findChild<QLabel *>(QStringLiteral("captureState"));
+
+        QVERIFY(state);
+
+        QVERIFY2(window.openCaptureFiles({b, a}, &error), qPrintable(error));
+        QCOMPARE(window.engine()->captureFiles(), QStringList({a, b}));
+        QVERIFY2(window.windowTitle().endsWith(QStringLiteral(" — run_14.umrec + 1 файл")), qPrintable(window.windowTitle()));
+        QVERIFY2(state->text().startsWith(QStringLiteral("Захват из 2 файлов · ")), qPrintable(state->text()));
+        QVERIFY(signalByPath(tree->model(), testcapture::kAdc).isValid());
+
+        /* Перетащили три файла - открылись одним захватом. */
+        QMimeData mime;
+
+        mime.setUrls({QUrl::fromLocalFile(c), QUrl::fromLocalFile(a), QUrl::fromLocalFile(b)});
+
+        QDragEnterEvent enter(QPoint(50, 50), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+
+        QApplication::sendEvent(&window, &enter);
+        QVERIFY(enter.isAccepted());
+
+        QDropEvent drop(QPointF(50, 50), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+
+        QApplication::sendEvent(&window, &drop);
+        QTRY_COMPARE(window.engine()->captureFiles(), QStringList({a, b, c}));
+        QVERIFY2(window.windowTitle().endsWith(QStringLiteral(" — run_14.umrec + 2 файла")), qPrintable(window.windowTitle()));
+        QCOMPARE(window.engine()->registry()->now(), 29 * kSec + 9 * testcapture::kStep);
+
+        /* Один файл - как прежде. */
+        QVERIFY2(window.openCaptureFile(c, &error), qPrintable(error));
+        QVERIFY2(window.windowTitle().endsWith(QStringLiteral(" — run_16.umrec")), qPrintable(window.windowTitle()));
+        QVERIFY2(state->text().startsWith(QStringLiteral("Захват из файла · ")), qPrintable(state->text()));
+
+        window.close();
     }
 };
 
