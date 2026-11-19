@@ -58,3 +58,7 @@ unimon_add_test(tst_monitor)
 unimon_add_test(tst_player)
 unimon_add_test(tst_sourceset)
 unimon_add_test(tst_csvexport)
+
+# Тесты окон делят буфер обмена, фокус и указатель мыши: параллельно друг с другом они
+# мешают друг другу (подсказки, ссылки в буфере). С остальными тестами идут параллельно.
+set_tests_properties(tst_waveformview tst_mainwindow tst_markspanel PROPERTIES RESOURCE_LOCK desktop)
