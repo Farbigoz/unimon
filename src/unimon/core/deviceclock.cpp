@@ -193,3 +193,90 @@ TimeUs DeviceClock::toAxis(const TimeUs pc, const TimeUs dev) const
 }
 
 } // namespace um
+
+namespace um {
+
+void DeviceClock::State::shift(const TimeUs delta)
+{
+    if (segments.isEmpty()) {
+        return;
+    }
+
+    for (ClockSegment &s : segments) {
+        s.startPc += delta;
+        s.endPc += delta;
+        s.offset += delta;
+    }
+
+    lastPc += delta;
+    track += delta;
+    windowStart += delta;
+
+    if (suspect) {
+        suspectPc += delta;
+        suspectMinOffset += delta;
+    }
+
+    /* Пустое окно подстройки - не время, а "наибольшее число": его не двигаем. */
+    if (windowMin != std::numeric_limits<TimeUs>::max()) {
+        windowMin += delta;
+    }
+}
+
+bool DeviceClock::State::operator==(const State &o) const
+{
+    return segments == o.segments && generation == o.generation && nextEpoch == o.nextEpoch && lastPc == o.lastPc
+           && lastDev == o.lastDev && curDev == o.curDev && track == o.track && windowStart == o.windowStart
+           && windowMin == o.windowMin && suspect == o.suspect && suspectSegment == o.suspectSegment
+           && suspectPc == o.suspectPc && suspectMinOffset == o.suspectMinOffset;
+}
+
+DeviceClock::State DeviceClock::saveState() const
+{
+    State s;
+    int first = m_segments.size() - 1;
+
+    /* Подтверждение перезапуска переписывает сегменты от подозрительного, а его отмена склеивает его с предыдущим. */
+    if (m_suspect && m_suspectSegment >= 0) {
+        first = qMin(first, qMax(0, m_suspectSegment - 1));
+    }
+
+    if (first >= 0) {
+        s.segments = m_segments.mid(first);
+    }
+
+    s.generation = m_generation;
+    s.nextEpoch = m_nextEpoch;
+    s.lastPc = m_lastPc;
+    s.lastDev = m_lastDev;
+    s.curDev = m_curDev;
+    s.track = m_track;
+    s.windowStart = m_windowStart;
+    s.windowMin = m_windowMin;
+    /* Без подозрения его поля не читаются (до следующего подозрения их переписывают): в состояние - нули. */
+    s.suspect = m_suspect;
+    s.suspectSegment = m_suspect ? m_suspectSegment - qMax(first, 0) : -1;
+    s.suspectPc = m_suspect ? m_suspectPc : 0;
+    s.suspectMinOffset = m_suspect ? m_suspectMinOffset : 0;
+
+    return s;
+}
+
+void DeviceClock::restoreState(const State &state)
+{
+    m_segments = state.segments;
+    m_generation = state.generation;
+    m_nextEpoch = state.nextEpoch;
+    m_lastPc = state.lastPc;
+    m_lastDev = state.lastDev;
+    m_curDev = state.curDev;
+    m_track = state.track;
+    m_windowStart = state.windowStart;
+    m_windowMin = state.windowMin;
+    m_suspect = state.suspect && state.suspectSegment >= 0 && state.suspectSegment < m_segments.size();
+    m_suspectSegment = m_suspect ? state.suspectSegment : -1;
+    m_suspectPc = state.suspectPc;
+    m_suspectMinOffset = state.suspectMinOffset;
+}
+
+} // namespace um

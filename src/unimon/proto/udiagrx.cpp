@@ -597,6 +597,32 @@ void SchemaAssembler::reset()
     m_total = 0;
 }
 
+SchemaAssembler::State SchemaAssembler::saveState() const
+{
+    State s;
+
+    s.hash = m_hash;
+    s.chunks = m_chunks;
+    s.have = m_have;
+    s.rejected = m_rejected;
+
+    return s;
+}
+
+void SchemaAssembler::restoreState(const State &state)
+{
+    m_hash = state.hash;
+    m_chunks = state.chunks;
+    m_have = state.have;
+    m_have.resize(m_chunks.size(), false);
+    m_rejected = state.rejected;
+    m_total = 0;
+
+    for (const auto &c : m_chunks) {
+        m_total += c.size();
+    }
+}
+
 FrameDecoder::FrameDecoder(const size_t maxMessage) : m_maxMessage(maxMessage) {}
 
 void FrameDecoder::reset()

@@ -144,6 +144,12 @@ Engine::Engine(QObject *parent)
     connect(m_sources->archive(), &ArchiveFolder::spaceLow, this, &Engine::spaceLow);
     connect(m_sources->archive(), &ArchiveFolder::statusChanged, this,
             [this](const ArchiveStatus &status) { m_archiveStatus = status; });
+
+    /*
+     * Закрытые части папки архива индексируются в фоне. Временный файл - нет: он
+     * живёт до следующего захвата; сохранённый захват индексируется при открытии.
+     */
+    m_sources->io([this] { m_sources->archive()->setIndexing(true, false); });
 }
 
 Engine::~Engine()

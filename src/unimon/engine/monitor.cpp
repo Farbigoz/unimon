@@ -255,6 +255,10 @@ Monitor::Monitor(QObject *parent) : StateView(parent), m_sources(new SourceSet)
     connect(archive, &ArchiveFolder::partClosed, this, &Monitor::archivePartClosed);
     connect(archive, &ArchiveFolder::partDeleted, this, &Monitor::archivePartDeleted);
     connect(archive, &ArchiveFolder::spaceLow, this, &Monitor::archiveSpaceLow);
+    connect(archive, &ArchiveFolder::partIndexed, this, &Monitor::archivePartIndexed);
+
+    /* Закрытые части и файлы архива индексируются в фоне: архив за месяцы читается по участкам. */
+    m_sources->io([archive] { archive->setIndexing(true, true); });
 
     m_coreThread.start();
 

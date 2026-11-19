@@ -3,6 +3,7 @@
 #include "unimon/core/marks.h"
 #include "unimon/core/timeformat.h"
 #include "unimon/io/archivewriter.h"
+#include "unimon/io/partindex.h"
 #include "unimon/io/recorder.h"
 
 #include <QDateTime>
@@ -240,6 +241,7 @@ void ArchiveFolder::close()
         emit partClosed(path);
     }
 
+    indexClosed(path, folder);
     updateTimer();
     emitStatus();
 }
@@ -388,8 +390,51 @@ void ArchiveFolder::onWriterState(const bool recording, const QString &path, con
         emit partClosed(path);
     }
 
+    indexClosed(path, folder);
     updateTimer();
     emitStatus();
+}
+
+void ArchiveFolder::setIndexing(const bool parts, const bool files)
+{
+    m_indexParts = parts;
+    m_indexFiles = files;
+
+    if ((parts || files) && !m_indexerConnected) {
+        m_indexerConnected = true;
+        connect(PartIndexer::instance(), &PartIndexer::indexed, this,
+                [this](const QString &path, const bool ok, const QString &error) {
+                    if (m_indexQueued.remove(path)) {
+                        emit partIndexed(path, ok, error);
+                    }
+                });
+    }
+}
+
+void ArchiveFolder::indexClosed(const QString &path, const bool folder)
+{
+    if (path.isEmpty()) {
+        return;
+    }
+
+    /* Части папки продолжают друг друга по именам; одиночный файл - прежний одиночный файл. */
+    if (folder) {
+        m_lastFile.clear();
+
+        if (m_indexParts) {
+            m_indexQueued.insert(path);
+            PartIndexer::instance()->enqueue(path);
+        }
+
+        return;
+    }
+
+    if (m_indexFiles) {
+        m_indexQueued.insert(path);
+        PartIndexer::instance()->enqueue(path, m_lastFile);
+    }
+
+    m_lastFile = path;
 }
 
 bool ArchiveFolder::openPart(const TimeUs nowMono, QString *error)
@@ -428,6 +473,7 @@ void ArchiveFolder::closePart()
     m_writer->close();
 
     emit partClosed(path);
+    indexClosed(path, true);
 }
 
 void ArchiveFolder::rotate(const TimeUs nowMono)
@@ -639,6 +685,7 @@ bool ArchiveFolder::deletePart(const QString &path)
     }
 
     QFile::remove(MarkStore::markFileFor(path));
+    QFile::remove(PartIndex::pathFor(path));
 
     emit partDeleted(path);
 

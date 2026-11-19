@@ -51,6 +51,10 @@
  * Описание архива (setNote) в режиме папки пишется в файл меток каждой новой
  * части: каждая часть самодостаточна и с описанием. Метки (ArchiveWriter::addMark)
  * пишутся в текущую часть.
+ *
+ * Индекс части (<часть>.umidx, см. unimon/io/partindex.h) при setIndexing
+ * строится в фоне (PartIndexer), когда часть закрыта; кольцо удаляет его вместе
+ * с частью.
  */
 
 #include "unimon/core/datagram.h"
@@ -133,6 +137,13 @@ public:
     /* Описание архива: пишется в текущую часть и в каждую следующую (одиночный файл - только в текущий). */
     bool setNote(const QString &note, QString *error = nullptr);
 
+    /*
+     * Строить ли в фоне (PartIndexer) индексы закрытых частей папки (parts) и
+     * закрытых одиночных файлов (files; следующий одиночный файл продолжает
+     * предыдущий - как в Monitor::startArchive). По умолчанию - нет.
+     */
+    void setIndexing(bool parts, bool files);
+
     bool isFolder() const { return m_folderMode; }
     ArchiveFolderOptions options() const { return m_options; }
     ArchiveStatus status() const;
@@ -172,6 +183,9 @@ signals:
     void partClosed(const QString &path);
     void partDeleted(const QString &path);
 
+    /* Индекс закрытой части (файла) построен или уже годился (ok) либо нет (error); при setIndexing. */
+    void partIndexed(const QString &path, bool ok, const QString &error);
+
     /* Свободного места меньше порога предупреждения; один раз, пока место не освободится. */
     void spaceLow(qint64 freeBytes);
 
@@ -189,6 +203,7 @@ private:
     void onWriterState(bool recording, const QString &path, const QString &error);
 
     bool openPart(TimeUs nowMono, QString *error);
+    void indexClosed(const QString &path, bool folder);
     void rotate(TimeUs nowMono);
     void closePart();
     void scan();
@@ -242,6 +257,12 @@ private:
     qint64 m_free = -1;
     bool m_warned = false;
     int m_pollMs = 5000;
+
+    bool m_indexParts = false;
+    bool m_indexFiles = false;
+    bool m_indexerConnected = false;
+    QString m_lastFile;          // прежний одиночный файл: следующий его продолжает
+    QSet<QString> m_indexQueued; // поставлены в очередь индексов этим объектом
 };
 
 /*

@@ -41,6 +41,14 @@ struct ClockSegment {
     TimeUs endDev = 0;
     TimeUs offset = 0; // tDev + offset = положение на общей оси
     quint32 epoch = 0;
+
+    bool operator==(const ClockSegment &o) const
+    {
+        return startPc == o.startPc && endPc == o.endPc && startDev == o.startDev && endDev == o.endDev
+               && offset == o.offset && epoch == o.epoch;
+    }
+
+    bool operator!=(const ClockSegment &o) const { return !(*this == o); }
 };
 
 class DeviceClock
@@ -80,6 +88,42 @@ public:
 
     TimeUs lastPc() const { return m_lastPc; }
     TimeUs lastDev() const { return m_curDev; }
+
+    /*
+     * Состояние часов, с которого разбор можно продолжить в других часах
+     * (контрольная точка индекса части, см. unimon/io/partindex.h): дальше они
+     * ведут себя в точности как эти. Из сегментов в состояние входит только
+     * хвост, который ещё может меняться: последний сегмент, а пока подозревается
+     * перезапуск - и сегменты от предшествующего подозрительному. Прежние
+     * сегменты для продолжения не нужны (подстройка сдвига эпохи меняет и их,
+     * но это прошлое до контрольной точки).
+     */
+    struct State {
+        QVector<ClockSegment> segments; // хвост сегментов
+        quint32 generation = 0;
+        quint32 nextEpoch = 0;
+        TimeUs lastPc = 0;
+        TimeUs lastDev = 0;
+        TimeUs curDev = 0;
+        TimeUs track = 0;
+        TimeUs windowStart = 0;
+        TimeUs windowMin = 0;
+        bool suspect = false;
+        int suspectSegment = -1; // номер в segments; -1 - подозрения нет
+        TimeUs suspectPc = 0;
+        TimeUs suspectMinOffset = 0;
+
+        /* Сдвигает всё, что отсчитано по часам ПК, на delta (другое начало оси). */
+        void shift(TimeUs delta);
+
+        bool operator==(const State &o) const;
+        bool operator!=(const State &o) const { return !(*this == o); }
+    };
+
+    State saveState() const;
+
+    /* Часы становятся такими, какими были при saveState; настройки (Config) остаются свои. */
+    void restoreState(const State &state);
 
 private:
     void startEpoch(TimeUs pc, TimeUs dev);

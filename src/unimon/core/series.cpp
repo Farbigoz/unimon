@@ -55,4 +55,60 @@ void SignalSeries::setCapacity(const size_t capacity)
     m_capacity = std::max<size_t>(1, capacity);
 }
 
+void SignalSeries::Tail::shift(const TimeUs delta)
+{
+    if (hasLast) {
+        pc += delta;
+    }
+
+    if (received > 0) {
+        lastSeenPc += delta;
+    }
+}
+
+bool SignalSeries::Tail::operator==(const Tail &o) const
+{
+    return hasLast == o.hasLast && pc == o.pc && dev == o.dev && value == o.value && generation == o.generation
+           && lastSeenPc == o.lastSeenPc && lastSeenDev == o.lastSeenDev && received == o.received
+           && stored == o.stored;
+}
+
+SignalSeries::Tail SignalSeries::tail() const
+{
+    Tail t;
+
+    t.hasLast = !m_value.empty();
+
+    if (t.hasLast) {
+        t.pc = m_pc.back();
+        t.dev = m_dev.back();
+        t.value = m_value.back();
+        t.generation = m_lastGeneration;
+    }
+
+    t.lastSeenPc = m_lastSeenPc;
+    t.lastSeenDev = m_lastSeenDev;
+    t.received = m_received;
+    t.stored = m_stored;
+
+    return t;
+}
+
+void SignalSeries::restoreTail(const Tail &tail)
+{
+    clear();
+
+    if (tail.hasLast) {
+        m_pc.push_back(tail.pc);
+        m_dev.push_back(tail.dev);
+        m_value.push_back(tail.value);
+        m_lastGeneration = tail.generation;
+    }
+
+    m_lastSeenPc = tail.lastSeenPc;
+    m_lastSeenDev = tail.lastSeenDev;
+    m_received = tail.received;
+    m_stored = qMax<quint64>(tail.stored, m_value.size());
+}
+
 } // namespace um

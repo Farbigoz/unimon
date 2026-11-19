@@ -212,10 +212,18 @@ signals:
      */
     void archiveStateChanged(bool recording, const QString &path, const QString &error);
 
-    /* Архив в папку: часть начата, закрыта, удалена кольцом (вместе с её файлом меток). */
+    /* Архив в папку: часть начата, закрыта, удалена кольцом (вместе с её файлом меток и индексом). */
     void archivePartStarted(const QString &path);
     void archivePartClosed(const QString &path);
     void archivePartDeleted(const QString &path);
+
+    /*
+     * Индекс закрытой части или файла архива (<файл>.umidx, см. unimon/io/partindex.h)
+     * построен в фоне (ok) или не построен (error). Индекс строится в отдельном
+     * потоке с низким приоритетом после закрытия каждой части и каждого файла
+     * startArchive; следующий файл startArchive продолжает предыдущий.
+     */
+    void archivePartIndexed(const QString &path, bool ok, const QString &error);
 
     /* Свободного места меньше порога предупреждения; один раз, пока место снова не освободится. */
     void archiveSpaceLow(qint64 freeBytes);

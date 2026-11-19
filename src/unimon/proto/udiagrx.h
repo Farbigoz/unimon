@@ -185,6 +185,26 @@ public:
      */
     uint64_t rejected() const { return m_rejected; }
 
+    /*
+     * Состояние сборки: начатая схема (части, которые уже пришли) и счётчик
+     * отвергнутых. По нему сборку можно продолжить в другом сборщике (индекс
+     * части захвата, см. unimon/io/partindex.h).
+     */
+    struct State {
+        uint32_t hash = 0;
+        std::vector<std::vector<uint8_t>> chunks;
+        std::vector<bool> have;
+        uint64_t rejected = 0;
+
+        bool operator==(const State &other) const
+        {
+            return hash == other.hash && chunks == other.chunks && have == other.have && rejected == other.rejected;
+        }
+    };
+
+    State saveState() const;
+    void restoreState(const State &state);
+
 private:
     uint32_t m_hash = 0;
     std::vector<std::vector<uint8_t>> m_chunks;

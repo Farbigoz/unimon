@@ -110,6 +110,130 @@ void Ingest::reset(const bool keepSchemas)
     }
 }
 
+void Ingest::State::shift(const TimeUs delta)
+{
+    for (Stream &stream : streams) {
+        for (Held &h : stream.held) {
+            h.pc += delta;
+        }
+    }
+}
+
+Ingest::State Ingest::saveState() const
+{
+    State state;
+
+    state.totals = m_totals;
+
+    for (const auto &item : m_streams) {
+        const Stream &stream = item.second;
+        State::Stream out;
+
+        out.key = item.first;
+        out.device = stream.device;
+        out.hasSchema = stream.hasSchema;
+        out.schema = stream.schema;
+        out.name = stream.name;
+        out.assembler = stream.assembler.saveState();
+        out.undecoded = stream.undecoded;
+        out.haveLast = stream.haveLast;
+        out.lastSeq = stream.lastSeq;
+
+        QList<quint8> ids = stream.records.keys();
+
+        std::sort(ids.begin(), ids.end());
+
+        for (const quint8 id : ids) {
+            const RecordBinding &binding = stream.records[id];
+            State::Record rec;
+
+            rec.id = id;
+            rec.group = binding.group;
+
+            for (const FieldBinding &fb : binding.fields) {
+                rec.fields.append({fb.field, fb.signal});
+            }
+
+            out.records.append(rec);
+        }
+
+        for (const Held &h : stream.held) {
+            out.held.append({h.payload, h.pc, h.clocked, h.stamp});
+        }
+
+        /* Кольцо последних сообщений - от старых к новым: пока оно не полно, старое - в начале. */
+        const int size = static_cast<int>(stream.recent.size());
+        const int start = (stream.recentCount < size) ? 0 : stream.recentNext;
+
+        for (int i = 0; i < stream.recentCount; i++) {
+            out.recent.append(stream.recent[static_cast<size_t>((start + i) % size)]);
+        }
+
+        state.streams.append(out);
+    }
+
+    for (auto it = m_nameOwner.constBegin(); it != m_nameOwner.constEnd(); ++it) {
+        state.nameOwners.append({it.key(), it.value()});
+    }
+
+    std::sort(state.nameOwners.begin(), state.nameOwners.end(),
+              [](const QPair<QString, quint64> &a, const QPair<QString, quint64> &b) { return a.first < b.first; });
+
+    return state;
+}
+
+void Ingest::restoreState(const State &state)
+{
+    m_totals = state.totals;
+    m_sinceTrim = 0;
+    m_streams.clear();
+    m_nameOwner.clear();
+    m_heldBytes = 0;
+
+    for (const State::Stream &in : state.streams) {
+        Stream &stream = m_streams[in.key];
+
+        stream.device = in.device;
+        stream.hasSchema = in.hasSchema;
+        stream.schema = in.schema;
+        stream.name = in.name;
+        stream.assembler.restoreState(in.assembler);
+        stream.undecoded = in.undecoded;
+        stream.haveLast = in.haveLast;
+        stream.lastSeq = in.lastSeq;
+
+        for (const State::Record &rec : in.records) {
+            RecordBinding binding;
+
+            binding.group = rec.group;
+
+            for (const State::Field &f : rec.fields) {
+                binding.fields.append({f.field, f.signal});
+            }
+
+            stream.records.insert(rec.id, binding);
+        }
+
+        for (const State::Held &h : in.held) {
+            const qint64 bytes = h.payload.size() + kHeldOverhead;
+
+            stream.held.push_back({h.payload, h.pc, h.clocked, h.stamp});
+            stream.heldBytes += bytes;
+            m_heldBytes += bytes;
+        }
+
+        stream.forgetRecent();
+
+        for (const quint64 key : in.recent) {
+            stream.remember(key);
+        }
+    }
+
+    for (const auto &owner : state.nameOwners) {
+        m_nameOwner.insert(owner.first, owner.second);
+    }
+}
+
 constexpr int kTrimCheckDatagrams = 1024;
 
 void Ingest::onDatagrams(const QVector<um::Datagram> &batch)

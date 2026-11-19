@@ -62,6 +62,39 @@ public:
     /* Выбрасывает count самых старых отсчётов (не больше, чем есть). */
     void dropOldest(size_t count);
 
+    /*
+     * Всё, от чего зависит дальнейшее пополнение истории: последний отсчёт
+     * (значение, метки времени и поколение), последний приём и счётчики. История
+     * с таким хвостом пополняется дальше в точности как эта (контрольная точка
+     * индекса части, см. unimon/io/partindex.h).
+     */
+    struct Tail {
+        bool hasLast = false; // история не пуста
+        TimeUs pc = 0;        // последний отсчёт
+        TimeUs dev = 0;
+        qint64 value = 0;
+        quint32 generation = 0;
+        TimeUs lastSeenPc = 0;
+        TimeUs lastSeenDev = 0;
+        quint64 received = 0;
+        quint64 stored = 0;
+
+        /* Сдвигает времена ПК на delta (другое начало оси). */
+        void shift(TimeUs delta);
+
+        bool operator==(const Tail &o) const;
+        bool operator!=(const Tail &o) const { return !(*this == o); }
+    };
+
+    Tail tail() const;
+
+    /*
+     * История из одного последнего отсчёта хвоста (или пустая) с его счётчиками:
+     * выброшенными считаются все прежние сохранённые отсчёты. Предел числа
+     * отсчётов остаётся.
+     */
+    void restoreTail(const Tail &tail);
+
 private:
     std::vector<TimeUs> m_pc;
     std::vector<TimeUs> m_dev;

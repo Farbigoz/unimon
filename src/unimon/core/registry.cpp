@@ -226,6 +226,143 @@ void Registry::reset()
     emit resetDone();
 }
 
+void Registry::State::shift(const TimeUs delta)
+{
+    for (Device &d : deviceList) {
+        d.clock.shift(delta);
+    }
+
+    for (Signal &s : signalList) {
+        s.tail.shift(delta);
+    }
+}
+
+Registry::State Registry::saveState() const
+{
+    State state;
+
+    state.deviceList.reserve(deviceCount());
+    state.groupList.reserve(groupCount());
+    state.signalList.reserve(signalCount());
+
+    for (const auto &d : m_devices) {
+        State::Device out;
+
+        out.name = d->name;
+        out.origin = d->origin;
+        out.clock = d->clock.saveState();
+        out.stats = d->stats;
+        state.deviceList.append(out);
+    }
+
+    for (const auto &g : m_groups) {
+        State::Group out;
+
+        out.device = g->device;
+        out.name = g->name;
+        out.records = g->records;
+        state.groupList.append(out);
+    }
+
+    for (const auto &s : m_signals) {
+        State::Signal out;
+
+        out.group = s->group;
+        out.name = s->name;
+        out.desc.kind = s->kind;
+        out.desc.bitWidth = s->bitWidth;
+        out.desc.dict = s->dict;
+        out.desc.unit = s->unit;
+        out.desc.scale = s->scale;
+        out.desc.offset = s->offset;
+        out.desc.format = s->format;
+        out.texts = s->texts;
+        out.textCount = s->texts ? s->texts->size() : 0;
+        out.tail = s->series.tail();
+        state.signalList.append(out);
+    }
+
+    state.historyTrimmed = m_historyTrimmed;
+
+    return state;
+}
+
+void Registry::restoreState(const State &state)
+{
+    emit aboutToReset();
+
+    m_signals.clear();
+    m_groups.clear();
+    m_devices.clear();
+    m_signalByPath.clear();
+    m_groupByPath.clear();
+    m_deviceByName.clear();
+
+    for (const State::Device &d : state.deviceList) {
+        auto info = std::make_unique<DeviceInfo>();
+
+        info->id = deviceCount();
+        info->name = d.name;
+        info->origin = d.origin;
+        info->clock.restoreState(d.clock);
+        info->stats = d.stats;
+        m_deviceByName.insert(info->name, info->id);
+        m_devices.push_back(std::move(info));
+    }
+
+    for (const State::Group &g : state.groupList) {
+        auto info = std::make_unique<GroupInfo>();
+
+        info->id = groupCount();
+        info->device = g.device;
+        info->name = g.name;
+        info->path = device(g.device).name + QLatin1Char('/') + g.name;
+        info->records = g.records;
+        device(g.device).groupIds.append(info->id);
+        m_groupByPath.insert(info->path, info->id);
+        m_groups.push_back(std::move(info));
+    }
+
+    for (const State::Signal &s : state.signalList) {
+        auto info = std::make_unique<SignalInfo>();
+
+        info->id = signalCount();
+        info->group = s.group;
+        info->name = s.name;
+        info->path = group(s.group).path + QLatin1Char('/') + s.name;
+        info->kind = s.desc.kind;
+        info->bitWidth = s.desc.bitWidth;
+        info->dict = s.desc.dict;
+        info->unit = s.desc.unit;
+        info->scale = s.desc.scale;
+        info->offset = s.desc.offset;
+        info->format = s.desc.format;
+
+        /* Своя таблица с теми же строками под теми же номерами: таблица только растёт. */
+        if (s.texts || s.desc.kind == ValueKind::Text) {
+            info->texts = std::make_shared<TextTable>();
+
+            for (int i = 0; s.texts && i < s.textCount && i < s.texts->size(); i++) {
+                info->texts->intern(s.texts->at(i));
+            }
+        }
+
+        info->series.restoreTail(s.tail);
+        group(s.group).signalIds.append(info->id);
+        m_signalByPath.insert(info->path, info->id);
+        m_signals.push_back(std::move(info));
+    }
+
+    m_clockRunning = false;
+    m_clockOrigin = 0;
+    m_clockNow = 0;
+    m_originWallMs = 0;
+    m_historyTrimmed = state.historyTrimmed;
+    m_revision++;
+
+    emit resetDone();
+}
+
 void Registry::setOriginWallMs(const qint64 ms)
 {
     m_originWallMs = ms;

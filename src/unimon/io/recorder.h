@@ -122,6 +122,9 @@ struct RecordedPrefix {
  */
 QByteArray recordTrailer(const QVector<RecordBlock> &blocks, qint64 indexOffset);
 
+/* CRC32 как в файле захвата (zlib, многочлен 0xEDB88320); нужна и индексу части. */
+quint32 recordCrc32(const char *data, qint64 size);
+
 /*
  * Запись UMREC2 в открытое устройство: заголовок, блоки, оглавление. Без потоков
  * и таймеров - блоки закрываются по объёму и по времени приёма записей; закрыть

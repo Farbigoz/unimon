@@ -41,7 +41,63 @@ public:
         quint64 badSchema = 0; // схемы, отвергнутые после сборки
     };
 
+    /*
+     * Состояние конвейера, с которого разбор можно продолжить в другом конвейере
+     * (контрольная точка индекса части, см. unimon/io/partindex.h) - вместе с
+     * состоянием реестра (Registry::State), на номера объектов которого оно
+     * ссылается. По каждому потоку устройства: схема и привязка записей к
+     * сигналам, начатая сборка схемы, придержанные сообщения, последний номер
+     * сообщения (потери) и последние сообщения (повторы). Начало захвата
+     * (setOrigin) и счёт до проверки объёма истории в состояние не входят.
+     */
+    struct State {
+        struct Held {
+            QByteArray payload;
+            TimeUs pc = 0;
+            bool clocked = false;
+            DeviceClock::Stamp stamp;
+        };
+
+        struct Field {
+            int field = 0;  // номер в схеме
+            int signal = 0; // номер в реестре
+        };
+
+        struct Record {
+            quint8 id = 0;
+            int group = -1;
+            QVector<Field> fields;
+        };
+
+        struct Stream {
+            quint64 key = 0; // адрес отправителя << 16 | номер источника
+            int device = -1;
+            bool hasSchema = false;
+            udiagrx::Schema schema; // с телом (Schema::body)
+            QString name;
+            udiagrx::SchemaAssembler::State assembler;
+            QVector<Record> records; // по возрастанию номера записи
+            quint64 undecoded = 0;
+            QVector<Held> held;
+            bool haveLast = false;
+            quint16 lastSeq = 0;
+            QVector<quint64> recent; // последние сообщения, от старых к новым
+        };
+
+        Totals totals;
+        QVector<Stream> streams; // по возрастанию ключа
+        QVector<QPair<QString, quint64>> nameOwners; // по имени
+
+        /* Сдвигает время приёма придержанных сообщений на delta (другое начало оси). */
+        void shift(TimeUs delta);
+    };
+
     explicit Ingest(Registry *registry, QObject *parent = nullptr);
+
+    State saveState() const;
+
+    /* Конвейер становится таким, каким был при saveState; реестр должен быть восстановлен из того же момента. */
+    void restoreState(const State &state);
 
     const Totals &totals() const { return m_totals; }
 

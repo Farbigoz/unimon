@@ -4,8 +4,9 @@
  * Открывает файл захвата тем же путём, что и программа (Engine::openCapture), и
  * печатает: формат файла и сжатие, время открытия, память процесса, сколько
  * отсчётов легло в историю, сколько времени занимает отрисовка графика на разных
- * масштабах - от всего захвата до одной секунды, и во что обходится запись
- * такого потока блоками UMREC2. Захват на несколько часов делает имитатор:
+ * масштабах - от всего захвата до одной секунды, во что обходится запись
+ * такого потока блоками UMREC2 и индекс файла (.umidx: построение, размер,
+ * проверка контрольной точки). Захват на несколько часов делает имитатор:
  *
  *   udiag_sim --file big.umrec --hours 4
  *   capture_bench big.umrec
@@ -13,12 +14,14 @@
 
 #include "unimon/engine/engine.h"
 #include "unimon/app/waveformview.h"
+#include "unimon/io/partindex.h"
 #include "unimon/io/recorder.h"
 
 #include <QApplication>
 #include <QElapsedTimer>
 #include <QFileInfo>
 #include <QIODevice>
+#include <QTemporaryDir>
 
 #include <algorithm>
 #include <cstdio>
@@ -156,6 +159,90 @@ void writeCost(const QString &path)
                 static_cast<double>(worstBlockNs) / 1e6);
 }
 
+/*
+ * Индекс файла (.umidx, во временной папке): время построения и размер на час
+ * захвата. И проверка: состояние средней контрольной точки плюс разбор файла с
+ * её блока до конца дают то же, что разбор файла целиком (full).
+ */
+void indexCost(const QString &path, um::Registry *full)
+{
+    QTemporaryDir dir;
+    const QString indexPath = dir.filePath(QStringLiteral("bench.umidx"));
+    QElapsedTimer timer;
+    QString error;
+
+    timer.start();
+
+    if (!um::buildPartIndex(path, nullptr, 0, um::PartIndexOptions(), indexPath, um::IndexProgress(), &error)) {
+        std::printf("index     not built: %s\n", qPrintable(error));
+        return;
+    }
+
+    const double buildSeconds = static_cast<double>(timer.nsecsElapsed()) / 1e9;
+    um::PartIndex index;
+
+    timer.restart();
+
+    if (!index.load(indexPath, &error)) {
+        std::printf("index     not loaded: %s\n", qPrintable(error));
+        return;
+    }
+
+    const double loadMs = static_cast<double>(timer.nsecsElapsed()) / 1e6;
+    const double hours = qMax(1e-9, static_cast<double>(full->now()) / 3600e6);
+    const double kb = static_cast<double>(QFileInfo(indexPath).size()) / 1024.0;
+
+    std::printf("index     %.1f KB (%.1f KB per hour), %d checkpoints, %d buckets; build %.2f s (%.2f s per hour), "
+                "load %.1f ms\n",
+                kb, kb / hours, index.checkpoints().size(), index.bucketCount(), buildSeconds, buildSeconds / hours,
+                loadMs);
+
+    const int middle = index.checkpoints().size() / 2;
+    um::Registry registry;
+    um::Ingest ingest(&registry);
+    um::RecordHeader header;
+
+    um::RecordReader::readHeader(path, &header);
+
+    um::CapturePart part;
+
+    part.path = path;
+    part.startWallMs = header.startWallMs;
+    part.startMonoUs = header.startMonoUs;
+
+    timer.restart();
+    index.restore(middle, &registry, &ingest);
+
+    const double restoreMs = static_cast<double>(timer.nsecsElapsed()) / 1e6;
+
+    timer.restart();
+    ingest.setOrigin(part.startMonoUs);
+    um::feedPartBlocks(part, part.startMonoUs, index.checkpoints()[middle].block, &ingest);
+
+    const double decodeSeconds = static_cast<double>(timer.nsecsElapsed()) / 1e9;
+    int differ = 0;
+
+    if (registry.signalCount() != full->signalCount() || registry.deviceCount() != full->deviceCount()) {
+        differ = -1;
+    } else {
+        for (int i = 0; i < full->signalCount(); i++) {
+            differ += (registry.signal(i).series.tail() != full->signal(i).series.tail()) ? 1 : 0;
+        }
+
+        for (int i = 0; i < full->deviceCount(); i++) {
+            const um::DeviceInfo &a = registry.device(i);
+            const um::DeviceInfo &b = full->device(i);
+
+            differ += (a.stats != b.stats || a.clock.saveState() != b.clock.saveState()) ? 1 : 0;
+        }
+    }
+
+    std::printf("restore   checkpoint %d of %d at %.0f s: restore %.1f ms, decode to end %.2f s; same as full decode: %s\n",
+                middle, index.checkpoints().size(), static_cast<double>(index.checkpoints()[middle].timeUs) / 1e6,
+                restoreMs, decodeSeconds,
+                differ == 0 ? "yes" : qPrintable(QStringLiteral("NO (%1 differ)").arg(differ)));
+}
+
 /* Медиана и худшее время отрисовки окна start..start+span, мс. */
 void paintTimes(um::WaveformView &view, const um::TimeUs start, const um::TimeUs span, const char *what)
 {
@@ -280,6 +367,7 @@ int main(int argc, char *argv[])
     std::printf("memory    %.0f MB at the end\n", privateMb());
 
     writeCost(path);
+    indexCost(path, registry);
 
     return 0;
 }

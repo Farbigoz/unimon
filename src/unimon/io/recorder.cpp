@@ -268,6 +268,11 @@ bool readFileHeader(QFile &file, RecordHeader *header, QString *error)
 
 } // namespace
 
+quint32 recordCrc32(const char *data, const qint64 size)
+{
+    return crc32(data, size);
+}
+
 QByteArray recordTrailer(const QVector<RecordBlock> &blocks, const qint64 indexOffset)
 {
     QByteArray out(kIndexMagic, 4);

@@ -108,6 +108,14 @@ struct DeviceStats {
     quint64 undecoded = 0;   // данные без подходящей схемы
     quint32 schemaHash = 0;
     bool hasSchema = false;
+
+    bool operator==(const DeviceStats &o) const
+    {
+        return packets == o.packets && lostPackets == o.lostPackets && duplicates == o.duplicates
+               && undecoded == o.undecoded && schemaHash == o.schemaHash && hasSchema == o.hasSchema;
+    }
+
+    bool operator!=(const DeviceStats &o) const { return !(*this == o); }
 };
 
 struct DeviceInfo {
@@ -181,6 +189,55 @@ public:
 
     /* Стирает всё: устройства, группы, сигналы. Часы захвата встают на нуле. */
     void reset();
+
+    /*
+     * Содержимое реестра, с которого разбор можно продолжить в другом реестре
+     * (контрольная точка индекса части, см. unimon/io/partindex.h): устройства с
+     * часами и счётчиками, группы, сигналы с описанием, строками и хвостом
+     * истории (последний отсчёт и счётчики). Номера объектов - места в списках.
+     * Сама история (кроме последнего отсчёта) и часы захвата в состояние не входят.
+     */
+    struct State {
+        struct Device {
+            QString name;
+            QString origin;
+            DeviceClock::State clock;
+            DeviceStats stats;
+        };
+
+        struct Group {
+            int device = -1;
+            QString name;
+            quint64 records = 0;
+        };
+
+        struct Signal {
+            int group = -1;
+            QString name;
+            SignalDesc desc;
+            /* Строки сигнала вида Text: первые textCount строк таблицы (таблица только растёт). */
+            std::shared_ptr<const TextTable> texts;
+            int textCount = 0;
+            SignalSeries::Tail tail;
+        };
+
+        QVector<Device> deviceList;
+        QVector<Group> groupList;
+        QVector<Signal> signalList;
+        quint64 historyTrimmed = 0;
+
+        /* Сдвигает всё, что отсчитано по часам ПК, на delta (другое начало оси). */
+        void shift(TimeUs delta);
+    };
+
+    State saveState() const;
+
+    /*
+     * Стирает реестр (как reset) и наполняет его из состояния: номера объектов
+     * те же, история каждого сигнала - его последний отсчёт. Часы захвата встают
+     * на нуле. Сигналы aboutToReset и resetDone - вокруг всего наполнения.
+     */
+    void restoreState(const State &state);
 
     /* Запускает часы захвата: originMono - начало захвата по монотонным часам ПК. */
     void startClock(TimeUs originMono);

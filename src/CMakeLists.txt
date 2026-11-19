@@ -61,6 +61,8 @@ add_library(unimon_io STATIC
     unimon/io/archivewriter.h
     unimon/io/archivefolder.cpp
     unimon/io/archivefolder.h
+    unimon/io/partindex.cpp
+    unimon/io/partindex.h
     unimon/io/sourceset.cpp
     unimon/io/sourceset.h
 )
