@@ -67,4 +67,12 @@ QString formatClockTime(TimeUs sinceMidnight, TimeUs majorStep);
  */
 QString formatDuration(TimeUs duration);
 
+/*
+ * Объём для человека, с единицей (ступени по 1024): "0 Б", "512 Б", "12 КБ",
+ * "1.5 МБ", "2 ГБ", "34 ГБ", "1.2 ТБ". Меньше 10 единиц - с одним знаком после
+ * точки (нулевая дробь не пишется), дальше - целым числом. Отрицательный объём
+ * (неизвестен) - "?".
+ */
+QString formatSize(qint64 bytes);
+
 } // namespace um

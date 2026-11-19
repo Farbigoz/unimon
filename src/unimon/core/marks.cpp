@@ -403,16 +403,16 @@ QString PartMarks::load(const QVector<Part> &parts, MarkStore *store)
         m_parts.append(state);
     }
 
-    /* Описание одной части показывается как есть, без имени файла. */
-    if (withNote == 1) {
-        for (const State &state : qAsConst(m_parts)) {
-            if (!state.note.isEmpty()) {
-                m_note = state.note;
-            }
+    /* Описание одной части, как и одно на все части, показывается как есть, без имени файла. */
+    QStringList distinct;
+
+    for (const State &state : qAsConst(m_parts)) {
+        if (!state.note.isEmpty() && !distinct.contains(state.note)) {
+            distinct.append(state.note);
         }
-    } else {
-        m_note = notes.join(QLatin1Char('\n'));
     }
+
+    m_note = (withNote > 0 && distinct.size() == 1) ? distinct.first() : notes.join(QLatin1Char('\n'));
 
     store->setNote(m_note);
 
@@ -490,6 +490,53 @@ bool PartMarks::save(const MarkStore &store, QString *error)
     }
 
     return true;
+}
+
+void PartMarks::addPart(const Part &part)
+{
+    State state;
+
+    state.part = part;
+    state.marksPath = MarkStore::markFileFor(part.capturePath);
+    state.written = MarkStore().toJson();
+    m_parts.append(state);
+}
+
+QVector<int> PartMarks::removePart(const QString &capturePath, const MarkStore &store)
+{
+    QVector<int> gone;
+    int index = -1;
+
+    for (int i = 0; i < m_parts.size(); i++) {
+        if (m_parts[i].part.capturePath == capturePath) {
+            index = i;
+        }
+    }
+
+    if (index < 0) {
+        return gone;
+    }
+
+    for (const Mark &mark : store.marks()) {
+        if (partFor(mark.start) == index) {
+            gone.append(mark.id);
+        }
+    }
+
+    m_parts.removeAt(index);
+
+    /* Номера частей в соответствии сдвигаются вслед за удалённой. */
+    QHash<int, QPair<int, int>> origin;
+
+    for (auto it = m_origin.constBegin(); it != m_origin.constEnd(); ++it) {
+        if (it->first != index) {
+            origin.insert(it.key(), qMakePair(it->first > index ? it->first - 1 : it->first, it->second));
+        }
+    }
+
+    m_origin = origin;
+
+    return gone;
 }
 
 void PartMarks::clear()

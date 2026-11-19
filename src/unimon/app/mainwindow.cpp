@@ -8,11 +8,13 @@
 #include "unimon/app/exportdialog.h"
 #include "unimon/app/icons.h"
 #include "unimon/app/plottab.h"
+#include "unimon/app/recordingdialog.h"
 #include "unimon/app/signaltreemodel.h"
 #include "unimon/app/sourcespanel.h"
 #include "unimon/app/theme.h"
 #include "unimon/app/waveformview.h"
 #include "unimon/core/timeformat.h"
+#include "unimon/io/archivefolder.h"
 
 #include <QAction>
 #include <QActionGroup>
@@ -58,6 +60,15 @@ constexpr int kMessageMs = 10000;
 
 const QString kCaptureSuffix = QStringLiteral(".umrec");
 const QString kWorkspaceSuffix = QStringLiteral(".unimon");
+
+/* Больше этого архив открывается заметно долго: сначала спрашиваем. */
+constexpr qint64 kBigArchiveBytes = 4 * kGiB;
+
+/* Приставка частей архива, который пишет сам unimon. */
+const QString kArchivePrefix = QStringLiteral("unimon");
+
+const QString kSaveTip = QStringLiteral(
+    "Сохранить захват (Ctrl+S)\nСохранить всё принятое за захват: все сигналы, а не только выведенные на графики.");
 
 QString captureFilter()
 {
@@ -120,6 +131,20 @@ QString filesCount(const int n)
 QString fromFilesCount(const int n)
 {
     return (n % 10 == 1 && n % 100 != 11) ? QStringLiteral("из %1 файла").arg(n) : QStringLiteral("из %1 файлов").arg(n);
+}
+
+/* "1 часть", "3 части", "12 частей". */
+QString partsCount(const int n)
+{
+    if (n % 10 == 1 && n % 100 != 11) {
+        return QStringLiteral("%1 часть").arg(n);
+    }
+
+    if (n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14)) {
+        return QStringLiteral("%1 части").arg(n);
+    }
+
+    return QStringLiteral("%1 частей").arg(n);
 }
 
 /* Имя захвата для заголовка: "a.umrec", у нескольких файлов - "a.umrec + 3 файла". */
@@ -300,6 +325,9 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     m_capture->setObjectName(QStringLiteral("captureState"));
     m_totals = new QLabel;
     statusBar()->addWidget(m_capture);
+    m_archive = new QLabel;
+    m_archive->setObjectName(QStringLiteral("archiveState"));
+    statusBar()->addWidget(m_archive);
     m_agent = new QLabel;
     m_agent->setObjectName(QStringLiteral("agentState"));
     statusBar()->addPermanentWidget(m_agent);
@@ -457,6 +485,12 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     /* Выход из Windows окно может и не закрыть обычным путём. */
     connect(qApp, &QGuiApplication::commitDataRequest, this, [this] { saveSession(); });
 
+    connect(m_engine, &Engine::spaceLow, this, [this](const qint64 freeBytes) {
+        statusBar()->showMessage(QStringLiteral("Мало места на диске записи: свободно %1, запись остановится при %2")
+                                     .arg(formatSize(freeBytes), formatSize(m_engine->recordOptions().minFreeBytes)),
+                                 kMessageMs);
+    });
+
     connect(m_engine, &Engine::captureChanged, this, [this] {
         QVector<CaptureQuery::File> files;
 
@@ -483,6 +517,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     setDarkTheme(m_session.darkTheme);
     setSignalSort(m_session.signalSort);
     m_sources->setChoice(m_session.sources);
+    setRecordingChoice(m_session.recording);
 
     /* Сервер для агента - не приём с устройств: если он был включён, включается и после запуска. */
     if (m_session.mcpEnabled) {
@@ -525,8 +560,7 @@ void MainWindow::createMenus(SourcesPanel *sources)
     save->setIcon(icon(Icon::Save, palette()));
     clear->setIcon(icon(Icon::Clear, palette()));
     open->setToolTip(QStringLiteral("Открыть захват (Ctrl+O)\nПоказать захват, сохранённый в файл. Приём при этом останавливается."));
-    save->setToolTip(QStringLiteral(
-        "Сохранить захват (Ctrl+S)\nСохранить всё принятое за захват: все сигналы, а не только выведенные на графики."));
+    save->setToolTip(kSaveTip);
     clear->setToolTip(QStringLiteral(
         "Очистить захват (Ctrl+L)\nСтереть принятое. Идущий захват начнётся заново с нуля; графики и лучи останутся."));
 
@@ -539,6 +573,20 @@ void MainWindow::createMenus(SourcesPanel *sources)
 
     capture->addAction(sources->startAction());
     capture->addAction(sources->stopAction());
+    capture->addSeparator();
+
+    m_recording = capture->addAction(QStringLiteral("Запись захвата…"));
+    m_recording->setObjectName(QStringLiteral("recordingAction"));
+    m_recording->setToolTip(QStringLiteral(
+        "Куда писать захват: во временный файл (сохранять вручную) или сразу в папку архива частями.\n"
+        "Меняется, пока захват не идёт."));
+    connect(m_recording, &QAction::triggered, this, &MainWindow::askRecording);
+
+    m_openArchiveFolder = capture->addAction(QStringLiteral("Открыть папку архива…"));
+    m_openArchiveFolder->setObjectName(QStringLiteral("openArchiveFolderAction"));
+    m_openArchiveFolder->setToolTip(QStringLiteral("Открыть все части архива из папки одним захватом."));
+    connect(m_openArchiveFolder, &QAction::triggered, this, &MainWindow::askOpenArchiveFolder);
+    capture->setToolTipsVisible(true);
 
     file->addSeparator();
     add(QStringLiteral("Новое рабочее пространство"), QKeySequence(), &MainWindow::newWorkspace);
@@ -712,11 +760,53 @@ void MainWindow::updateIcons()
 void MainWindow::updateCaptureActions()
 {
     /* Сохранять и стирать нечего, пока захвата нет. */
-    const bool any = m_engine->captureState() != Engine::CaptureState::Empty;
+    const Engine::CaptureState state = m_engine->captureState();
+    const bool any = state != Engine::CaptureState::Empty;
 
-    m_saveCapture->setEnabled(any);
+    /* Захват в папку уже на диске: сохранять нечего, части открываются одним захватом. */
+    const bool inFolder = m_engine->isFolderCapture() && state != Engine::CaptureState::File;
+
+    m_saveCapture->setEnabled(any && !inFolder);
+    m_saveCapture->setToolTip(inFolder ? QStringLiteral("Сохранить захват (Ctrl+S)\nЗахват уже записан в папку архива %1 частями, "
+                                                        "сохранять его не нужно.\nОткрыть части одним захватом - "
+                                                        "«Захват → Открыть папку архива…».")
+                                             .arg(QDir::toNativeSeparators(m_engine->captureFolder()))
+                                       : kSaveTip);
     m_clearCapture->setEnabled(any);
     m_exportCsv->setEnabled(any);
+
+    /* Куда писать, меняется только между захватами. */
+    m_recording->setEnabled(state != Engine::CaptureState::Running);
+}
+
+void MainWindow::updateArchiveState()
+{
+    const ArchiveStatus s = m_engine->archiveStatus();
+    QString text;
+
+    if (s.recording && !s.folder.isEmpty()) {
+        text = QStringLiteral("Архив: %1 · часть %2 · %3 · %4")
+                   .arg(QDir::toNativeSeparators(s.folder),
+                        QDateTime::fromMSecsSinceEpoch(s.fileStartMs).toString(QStringLiteral("HH:mm")), partsCount(s.parts),
+                        formatSize(s.totalBytes));
+
+        if (s.freeBytes >= 0) {
+            text += QStringLiteral(" · свободно %1").arg(formatSize(s.freeBytes));
+        }
+
+        if (s.spaceLow) {
+            text += QStringLiteral(" · мало места: при %1 %2").arg(
+                formatSize(s.minFreeBytes), m_engine->recordOptions().limit == ArchiveLimit::Ring
+                                                ? QStringLiteral("удаляются старые части")
+                                                : QStringLiteral("запись остановится"));
+        }
+    } else if (s.recording && s.spaceLow) {
+        text = QStringLiteral("Мало места для временного файла захвата: свободно %1, запись остановится при %2")
+                   .arg(formatSize(s.freeBytes), formatSize(s.minFreeBytes));
+    }
+
+    m_archive->setText(text);
+    m_archive->setVisible(!text.isEmpty());
 }
 
 QString MainWindow::freePlotName() const
@@ -937,6 +1027,52 @@ bool MainWindow::saveWorkspaceFile(const QString &path, QString *error)
     return true;
 }
 
+bool MainWindow::openArchiveFolder(const QString &folder, const QString &prefix, QString *error)
+{
+    QString chosen = prefix;
+
+    if (chosen.isEmpty()) {
+        const QStringList prefixes = archivePrefixes(folder);
+
+        if (prefixes.contains(kArchivePrefix) || prefixes.size() == 1) {
+            chosen = prefixes.contains(kArchivePrefix) ? kArchivePrefix : prefixes.first();
+        } else {
+            if (error) {
+                *error = prefixes.isEmpty() ? QStringLiteral("в папке нет частей архива (файлов вида приставка_ГГГГ-ММ-ДД_чч-мм-сс.umrec)")
+                                            : QStringLiteral("в папке части нескольких архивов: %1").arg(prefixes.join(QStringLiteral(", ")));
+            }
+
+            return false;
+        }
+    }
+
+    const QStringList parts = archiveParts(folder, chosen);
+
+    if (parts.isEmpty()) {
+        if (error) {
+            *error = QStringLiteral("в папке нет частей архива «%1»").arg(chosen);
+        }
+
+        return false;
+    }
+
+    return openCaptureFiles(parts, error);
+}
+
+bool MainWindow::setRecordingChoice(const RecordingChoice &choice, QString *error)
+{
+    const Engine::RecordMode mode = choice.folder ? Engine::RecordMode::Folder : Engine::RecordMode::TempFile;
+
+    if (!m_engine->setRecordMode(mode, RecordingDialog::options(choice), error)) {
+        return false;
+    }
+
+    m_session.recording = choice;
+    updateCaptureActions();
+
+    return true;
+}
+
 bool MainWindow::openCaptureFile(const QString &path, QString *error)
 {
     return openCaptureFiles(QStringList{path}, error);
@@ -1055,7 +1191,7 @@ bool MainWindow::confirmErase()
         box.button(QMessageBox::Discard)->setText(QStringLiteral("Не сохранять"));
         box.setDefaultButton(QMessageBox::Save);
     } else {
-        box.setText(QStringLiteral("Принятые данные будут стёрты. Сохранить их нельзя: захват не записывался на диск (%1).")
+        box.setText(QStringLiteral("Принятые данные будут стёрты. Сохранить их нельзя: захват записан на диск не целиком (%1).")
                         .arg(m_engine->recordError()));
         box.button(QMessageBox::Discard)->setText(QStringLiteral("Стереть"));
         box.setDefaultButton(QMessageBox::Cancel);
@@ -1096,6 +1232,95 @@ void MainWindow::saveSession()
     m_session.save(Session::defaultPath());
 }
 
+void MainWindow::askOpenArchiveFolder()
+{
+    const QString start = !m_session.recording.path.isEmpty() ? m_session.recording.path
+                          : !m_session.captureDir.isEmpty()  ? m_session.captureDir
+                                                             : defaultDir();
+    const QString folder = QFileDialog::getExistingDirectory(this, QStringLiteral("Открыть папку архива"), start);
+
+    if (folder.isEmpty()) {
+        return;
+    }
+
+    const QStringList prefixes = archivePrefixes(folder);
+    QString prefix;
+
+    if (prefixes.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("unimon"),
+                             QStringLiteral("В папке %1 нет частей архива (файлов вида приставка_ГГГГ-ММ-ДД_чч-мм-сс.umrec).")
+                                 .arg(QDir::toNativeSeparators(folder)));
+        return;
+    }
+
+    if (prefixes.size() == 1) {
+        prefix = prefixes.first();
+    } else {
+        bool ok = false;
+
+        prefix = QInputDialog::getItem(this, QStringLiteral("Открыть папку архива"),
+                                       QStringLiteral("В папке части нескольких архивов. Какой открыть?"), prefixes,
+                                       qMax(0, prefixes.indexOf(kArchivePrefix)), false, &ok);
+
+        if (!ok) {
+            return;
+        }
+    }
+
+    /* Захват открывается целиком в память: большой архив - долго, и может не поместиться. */
+    const QStringList parts = archiveParts(folder, prefix);
+    qint64 total = 0;
+
+    for (const QString &part : parts) {
+        total += QFileInfo(part).size();
+    }
+
+    if (total > kBigArchiveBytes) {
+        const auto answer = QMessageBox::question(
+            this, QStringLiteral("Открыть папку архива"),
+            QStringLiteral("В архиве %1, всего %2. Захват открывается целиком: такой объём откроется долго и может "
+                           "не поместиться в память.\nОткрыть?")
+                .arg(partsCount(parts.size()), formatSize(total)),
+            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+
+        if (answer != QMessageBox::Yes) {
+            return;
+        }
+    }
+
+    if (!confirmErase()) {
+        return;
+    }
+
+    QString error;
+
+    if (!openArchiveFolder(folder, prefix, &error)) {
+        QMessageBox::warning(this, QStringLiteral("unimon"),
+                             QStringLiteral("Не удалось открыть архив из папки %1:\n%2").arg(QDir::toNativeSeparators(folder), error));
+    }
+}
+
+void MainWindow::askRecording()
+{
+    if (m_engine->captureState() == Engine::CaptureState::Running) {
+        statusBar()->showMessage(QStringLiteral("Куда писать захват, меняется только между захватами: остановите приём"),
+                                 kMessageMs);
+        return;
+    }
+
+    RecordingDialog dialog(m_session.recording, this);
+
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    QString error;
+
+    if (!setRecordingChoice(dialog.choice(), &error)) {
+        QMessageBox::warning(this, QStringLiteral("unimon"), QStringLiteral("Настройка записи не изменена:\n%1").arg(error));
+    }
+}
+
 void MainWindow::askOpenCapture()
 {
     const QString dir = m_session.captureDir.isEmpty() ? defaultDir() : m_session.captureDir;
@@ -1112,6 +1337,14 @@ bool MainWindow::askSaveCapture()
 {
     if (m_engine->captureState() == Engine::CaptureState::Empty) {
         statusBar()->showMessage(QStringLiteral("Сохранять нечего: захват пуст"), kMessageMs);
+
+        return false;
+    }
+
+    if (m_engine->isFolderCapture() && m_engine->captureState() != Engine::CaptureState::File) {
+        statusBar()->showMessage(QStringLiteral("Захват уже записан в папку архива %1; открыть его целиком - «Захват → Открыть папку архива…»")
+                                     .arg(QDir::toNativeSeparators(m_engine->captureFolder())),
+                                 kMessageMs);
 
         return false;
     }
@@ -1450,8 +1683,13 @@ void MainWindow::refresh()
         break;
     }
 
+    const bool inFolder = m_engine->isFolderCapture() && m_engine->captureState() != Engine::CaptureState::File;
+
     if (!m_engine->recordError().isEmpty()) {
-        capture += QStringLiteral(" · на диск не пишется, сохранить захват не получится: %1").arg(m_engine->recordError());
+        capture += inFolder ? QStringLiteral(" · в папку архива больше не пишется: %1").arg(m_engine->recordError())
+                            : QStringLiteral(" · на диск не пишется, сохранить захват не получится: %1").arg(m_engine->recordError());
+    } else if (inFolder) {
+        capture += QStringLiteral(" · в папке архива %1").arg(QDir::toNativeSeparators(m_engine->captureFolder()));
     }
 
     if (!m_engine->captureNote().isEmpty()) {
@@ -1459,6 +1697,7 @@ void MainWindow::refresh()
     }
 
     m_capture->setText(capture);
+    updateArchiveState();
 }
 
 void MainWindow::showTreeMenu(const QPoint &pos)

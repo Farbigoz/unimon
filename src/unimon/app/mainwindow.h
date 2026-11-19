@@ -7,6 +7,11 @@
  * целиком, как захват логического анализатора. Рабочее пространство (.unimon) -
  * какие графики открыты и какие лучи на них стоят; данных в нём нет. Последнее
  * рабочее пространство запоминается между запусками само, источники - нет.
+ *
+ * Захват пишется во временный файл (сохраняет пользователь) или сразу в папку
+ * архива частями - "Захват → Запись захвата…" (RecordingDialog); выбор
+ * запоминается в сеансе. Части папки открываются одним захватом:
+ * "Захват → Открыть папку архива…".
  */
 
 #include "unimon/app/workspace.h"
@@ -69,6 +74,20 @@ public:
     bool saveCaptureFile(const QString &path, QString *error = nullptr);
 
     /*
+     * Части архива из папки одним захватом (archiveParts). Пустая приставка -
+     * "unimon", если такие части есть, иначе единственная в папке; если в папке
+     * части нескольких архивов, а приставка не задана - ошибка.
+     */
+    bool openArchiveFolder(const QString &folder, const QString &prefix = QString(), QString *error = nullptr);
+
+    /*
+     * Куда писать захват (диалог "Запись захвата"): применяется к следующему
+     * захвату и запоминается в сеансе. false и текст в error, пока захват идёт.
+     */
+    RecordingChoice recordingChoice() const { return m_session.recording; }
+    bool setRecordingChoice(const RecordingChoice &choice, QString *error = nullptr);
+
+    /*
      * Экспорт в CSV (core/csvexport.h) с полосой хода и отменой; файл пишется целиком
      * или не пишется. false при ошибке (текст в error) и при отмене (error пуст).
      */
@@ -126,6 +145,7 @@ private:
     PlotTab *createTab(const QString &name);
     QString freePlotName() const;
     void updateCaptureActions();
+    void updateArchiveState();
     void updateIcons();
 
     /* Окно "Управление и клавиши": клавиши окна собираются из действий меню, график - из WaveformView::helpText(). */
@@ -138,6 +158,8 @@ private:
     QString shortcutsHtml() const;
 
     void askOpenCapture();
+    void askOpenArchiveFolder();
+    void askRecording();
     bool askSaveCapture();
     void askClearCapture();
     void askExportCsv();
@@ -154,12 +176,15 @@ private:
     QLabel *m_totals;
     QLabel *m_agent = nullptr; // состояние сервера MCP в строке состояния
     QLabel *m_capture;
+    QLabel *m_archive = nullptr; // запись на диск: папка архива, место
     QMenu *m_recentMenu = nullptr;
     QAction *m_newPlot = nullptr;
     QAction *m_openCapture = nullptr;
     QAction *m_saveCapture = nullptr;
     QAction *m_clearCapture = nullptr;
     QAction *m_exportCsv = nullptr;
+    QAction *m_recording = nullptr;
+    QAction *m_openArchiveFolder = nullptr;
     QAction *m_themeLight = nullptr;
     QAction *m_themeDark = nullptr;
     SourcesPanel *m_sources = nullptr;

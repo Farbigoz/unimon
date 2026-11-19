@@ -8,10 +8,12 @@
 
 #include "unimon/engine/monitor.h"
 #include "unimon/engine/player.h"
+#include "unimon/io/archivefolder.h"
 #include "unimon/io/recorder.h"
 #include "unimon/io/serialsource.h"
 #include "udiag/udiag_frame.hpp"
 
+#include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QMutex>
@@ -545,6 +547,154 @@ private slots:
         QVERIFY(!monitor.startArchive(dir.filePath(QStringLiteral("no/such/dir/x.umrec")), &error));
         QVERIFY(!error.isEmpty());
         QVERIFY(!monitor.isArchiving());
+    }
+
+    /* Архив в папку: нарезка по размеру и по границе часа, описание и метки в частях, части - один архив. */
+    void archiveFolderRotates()
+    {
+        QTemporaryDir dir;
+        const QString folder = dir.filePath(QStringLiteral("arch"));
+        std::atomic<qint64> clock(QDateTime(QDate(2026, 11, 19), QTime(13, 58, 0)).toMSecsSinceEpoch());
+        QStringList parts;
+
+        {
+            Monitor monitor;
+            QSignalSpy started(&monitor, &Monitor::archivePartStarted);
+            QSignalSpy closed(&monitor, &Monitor::archivePartClosed);
+            QSignalSpy state(&monitor, &Monitor::archiveStateChanged);
+            Module module(&monitor);
+            ArchiveFolderOptions options;
+            QString error;
+
+            monitor.configureArchive([&clock](ArchiveFolder *archive) {
+                archive->setPollIntervalMs(0);
+                archive->setClock([&clock] { return clock.load(); });
+            });
+
+            options.folder = folder;
+            options.prefix = QStringLiteral("host");
+            options.maxPartBytes = 2500;
+
+            QVERIFY2(monitor.startArchiveFolder(options, &error), qPrintable(error));
+            QVERIFY(monitor.isArchiving());
+            QCOMPARE(QDir(monitor.archiveFolder()), QDir(folder));
+            QCOMPARE(QFileInfo(monitor.archiveFile()).fileName(), QStringLiteral("host_2026-11-19_13-58-00.umrec"));
+            QVERIFY(monitor.setArchiveNote(QStringLiteral("стенд 2"), &error));
+
+            module.sendSchema();
+            module.sendData(1, 0);
+            QTRY_VERIFY(monitor.value(kState).valid);
+            QVERIFY(monitor.addMark(QStringLiteral("в первой части"), kState) > 0);
+
+            for (int i = 1; i <= 120; i++) {
+                module.sendData(static_cast<uint64_t>(i % 3), i);
+            }
+
+            QTRY_COMPARE(monitor.value(kAdc).number, 120.0);
+            QTRY_VERIFY(started.count() >= 3);
+
+            /* Граница часа - новая часть и без данных (проверка таймера). */
+            clock = QDateTime(QDate(2026, 11, 19), QTime(14, 0, 1)).toMSecsSinceEpoch();
+            monitor.configureArchive([](ArchiveFolder *archive) { archive->poll(); });
+            QTRY_COMPARE(QFileInfo(monitor.archiveFile()).fileName(), QStringLiteral("host_2026-11-19_14-00-01.umrec"));
+            QVERIFY(monitor.isArchiving());
+
+            const int marked = monitor.addMark(QStringLiteral("в последней части"));
+
+            QCOMPARE(marked, 1); // нумерация в каждой части своя
+            module.sendData(0, 500);
+            QTRY_COMPARE(monitor.value(kAdc).number, 500.0);
+
+            parts = monitor.archiveParts();
+            QCOMPARE(monitor.archiveStatus().parts, parts.size());
+            QCOMPARE(parts.last(), monitor.archiveFile());
+
+            monitor.stopArchive();
+            QVERIFY(!monitor.isArchiving());
+            QVERIFY(monitor.archiveFolder().isEmpty());
+            QTRY_COMPARE(closed.count(), parts.size());
+            QCOMPARE(started.count(), parts.size());
+
+            for (const QList<QVariant> &s : state) {
+                QVERIFY2(s[2].toString().isEmpty(), qPrintable(s[2].toString()));
+            }
+        }
+
+        QCOMPARE(archiveParts(folder, QStringLiteral("host")), parts);
+
+        Player player;
+        QString error;
+
+        QVERIFY2(player.open(parts, &error), qPrintable(error));
+        QCOMPARE(player.history(kAdc, 0, player.duration()).size(), 122);
+        QCOMPARE(player.device(kDevice).packets, quint64(122 + 9)); // девять сообщений схемы
+        QCOMPARE(player.device(kDevice).restarts, quint32(0));
+        QCOMPARE(player.device(kDevice).lostPackets, quint64(0));
+        QCOMPARE(player.note(), QStringLiteral("стенд 2"));
+        QCOMPARE(player.marks().size(), 2);
+
+        /*
+         * Каждая часть - самодостаточный захват с описанием и со всеми своими данными:
+         * пачки, полежавшие в очереди, не оказываются раньше начала своей части.
+         */
+        const quint64 packets = player.device(kDevice).packets;
+        quint64 alone = 0;
+
+        for (const QString &part : parts) {
+            QVERIFY2(player.open(part, &error), qPrintable(error));
+            QVERIFY2(player.hasSignal(kState), qPrintable(part));
+            QCOMPARE(player.note(), QStringLiteral("стенд 2"));
+            alone += player.device(kDevice).packets;
+        }
+
+        QCOMPARE(alone, packets);
+    }
+
+    /* Одиночный файл хоста тоже под сторожем места: не начинается и останавливается с ошибкой. */
+    void archiveFileStopsWhenDiskIsFull()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.filePath(QStringLiteral("run.umrec"));
+        std::atomic<qint64> free(kGiB / 2);
+        Monitor monitor;
+        QSignalSpy low(&monitor, &Monitor::archiveSpaceLow);
+        QSignalSpy state(&monitor, &Monitor::archiveStateChanged);
+        Module module(&monitor);
+        QString error;
+
+        monitor.configureArchive([&free](ArchiveFolder *archive) {
+            archive->setPollIntervalMs(0);
+            archive->setFreeSpaceQuery([&free](const QString &) { return free.load(); });
+        });
+        monitor.setArchiveSpaceGuard(kGiB, 3 * kGiB);
+
+        QVERIFY(!monitor.startArchive(path, &error));
+        QVERIFY2(error.contains(QStringLiteral("меньше минимума 1 ГБ")), qPrintable(error));
+        QVERIFY(!monitor.isArchiving());
+
+        free = 2 * kGiB;
+        QVERIFY2(monitor.startArchive(path, &error), qPrintable(error));
+        QTRY_COMPARE(low.count(), 1);
+        QCOMPARE(low[0][0].toLongLong(), 2 * kGiB);
+        QVERIFY(monitor.archiveStatus().spaceLow);
+
+        module.sendSchema();
+        module.sendData(1, 1);
+        QTRY_VERIFY(monitor.value(kState).valid);
+
+        state.clear();
+        free = kGiB / 4;
+        monitor.configureArchive([](ArchiveFolder *archive) { archive->poll(); });
+        QTRY_COMPARE(state.count(), 1);
+        QCOMPARE(state[0][0].toBool(), false);
+        QCOMPARE(state[0][1].toString(), path);
+        QVERIFY2(state[0][2].toString().contains(QStringLiteral("запись остановлена")), qPrintable(state[0][2].toString()));
+        QVERIFY(!monitor.isArchiving());
+        QCOMPARE(monitor.addMark(QStringLiteral("некуда")), 0);
+
+        /* Приём без архива идёт дальше. */
+        module.sendData(2, 2);
+        QTRY_COMPARE(monitor.value(kState).raw, qint64(2));
     }
 };
 

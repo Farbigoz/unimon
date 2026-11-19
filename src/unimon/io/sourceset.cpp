@@ -1,5 +1,6 @@
 #include "unimon/io/sourceset.h"
 
+#include "unimon/io/archivefolder.h"
 #include "unimon/io/archivewriter.h"
 #include "unimon/io/hsrsource.h"
 #include "unimon/io/serialsource.h"
@@ -23,6 +24,7 @@ SourceSet::SourceSet(QObject *parent)
       m_hsr(new HsrSource),
       m_serial(new SerialSource),
       m_writer(new ArchiveWriter),
+      m_archive(new ArchiveFolder(m_writer)),
       m_retryTimer(new QTimer(m_relay))
 {
     registerDatagramTypes();
@@ -35,7 +37,8 @@ SourceSet::SourceSet(QObject *parent)
     connect(m_retryTimer, &QTimer::timeout, m_relay, [this] { retryWaiting(); });
 
     for (QObject *o : {m_relay, static_cast<QObject *>(m_udp), static_cast<QObject *>(m_hsr),
-                       static_cast<QObject *>(m_serial), static_cast<QObject *>(m_writer)}) {
+                       static_cast<QObject *>(m_serial), static_cast<QObject *>(m_writer),
+                       static_cast<QObject *>(m_archive)}) {
         o->moveToThread(&m_thread);
         connect(&m_thread, &QThread::finished, o, &QObject::deleteLater);
     }
@@ -83,7 +86,7 @@ SourceSet::~SourceSet()
     io([this] {
         m_retryTimer->stop();
         closeAllNow();
-        m_writer->close();
+        m_archive->close();
     });
 
     m_thread.quit();
@@ -98,7 +101,8 @@ void SourceSet::post(F &&f)
 
 void SourceSet::route(const QVector<um::Datagram> &batch)
 {
-    m_writer->write(batch);
+    /* Запись сама меняет часть архива между пачками. */
+    m_archive->write(batch);
 
     emit datagrams(batch);
 }

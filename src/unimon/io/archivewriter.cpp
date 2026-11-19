@@ -77,6 +77,20 @@ void ArchiveWriter::close()
     }
 }
 
+void ArchiveWriter::abort(const QString &error)
+{
+    const QString path = m_path;
+
+    m_path.clear();
+    m_marks.clear();
+    m_lastError = error;
+    m_recorder.stop();
+
+    if (!path.isEmpty()) {
+        emit stateChanged(false, path, error);
+    }
+}
+
 int ArchiveWriter::addMark(Mark mark, QString *error)
 {
     if (!isRecording()) {

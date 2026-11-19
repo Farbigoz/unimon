@@ -10,20 +10,30 @@
  * источник: предыдущий захват стирается, время идёт с нуля. Когда выключается
  * последний источник, захват останавливается и остаётся на экране. Источник,
  * который ждёт переподключения (setAutoReconnect), считается включённым: захват
- * идёт, даже если ждут все. Всё принятое
- * за захват пишется сырым потоком во временный файл; сохранить захват - значит
- * скопировать этот файл, открыть - прогнать файл через конвейер приёма.
+ * идёт, даже если ждут все.
+ *
+ * Всё принятое за захват пишется сырым потоком на диск (setRecordMode):
+ *   - во временный файл (по умолчанию): сохранить захват - значит скопировать
+ *     этот файл;
+ *   - в папку архива (ArchiveFolder): части по времени и размеру, пределы
+ *     кольца. Захват уже на диске, поэтому несохранённым не считается, а
+ *     "сохранить" его нельзя - части открываются одним захватом (openCaptures).
+ * В обоих случаях, когда на диске остаётся меньше минимума свободного места,
+ * запись останавливается (recordError), а захват на экране идёт дальше.
+ * Открыть захват - прогнать файлы через конвейер приёма.
  */
 
 #include "unimon/core/ingest.h"
 #include "unimon/core/marks.h"
 #include "unimon/core/registry.h"
+#include "unimon/io/archivefolder.h"
 #include "unimon/io/recorder.h"
 
 #include <QLockFile>
 #include <QObject>
 #include <QSet>
 
+#include <functional>
 #include <memory>
 
 namespace um {
@@ -41,6 +51,12 @@ public:
         Running, // источники включены, время идёт
         Stopped, // источники выключены, принятое осталось
         File,    // показан захват, открытый из файла
+    };
+
+    /* Куда пишется принятое. */
+    enum class RecordMode {
+        TempFile, // во временный файл; сохраняет пользователь
+        Folder,   // в папку архива частями
     };
 
     explicit Engine(QObject *parent = nullptr);
@@ -107,9 +123,32 @@ public:
     SerialSource *serialSource();
 
     /*
+     * Куда писать следующие захваты. У временного файла из options берутся только
+     * пределы места (minFreeBytes, warnFreeBytes, на диске временного файла); у
+     * папки - всё. Пока захват идёт, не меняется: false и текст в error.
+     */
+    bool setRecordMode(RecordMode mode, const ArchiveFolderOptions &options, QString *error = nullptr);
+    RecordMode recordMode() const { return m_recordMode; }
+    ArchiveFolderOptions recordOptions() const { return m_recordOptions; }
+
+    /* Текущий захват пишется в папку архива (начат в этом режиме, и папка открылась). */
+    bool isFolderCapture() const { return m_folderCapture; }
+
+    /* Папка, в которую пишется (писался) текущий захват; пусто, если он не в папке. */
+    QString captureFolder() const { return m_folderCapture ? m_captureFolder : QString(); }
+
+    /* Состояние записи на диск: папка, текущая часть, объём, свободное место. */
+    ArchiveStatus archiveStatus() const { return m_archiveStatus; }
+
+    /* Для тестов: f выполняется с записью в потоке ввода-вывода (часы, свободное место, период проверки). */
+    void configureArchive(const std::function<void(ArchiveFolder *)> &f);
+
+    /*
      * В захвате есть принятые данные, которых нет в файле: новый захват или
-     * открытие файла их сотрёт. Идущий захват считается несохранённым всегда -
-     * после сохранения на ходу он продолжает пополняться.
+     * открытие файла их сотрёт. Идущий захват во временный файл считается
+     * несохранённым всегда - после сохранения на ходу он продолжает пополняться.
+     * Захват в папку архива уже на диске: он несохранённый, только если запись
+     * остановилась (recordError).
      */
     bool hasUnsavedCapture() const;
 
@@ -128,7 +167,11 @@ public:
     /* Когда начат захват, мс от 1970 (UTC); 0, если захвата нет. */
     qint64 captureStartWallMs() const { return m_startWallMs; }
 
-    /* Почему захват не пишется во временный файл; пусто, если пишется. Такой захват сохранить нельзя. */
+    /*
+     * Почему захват не пишется на диск (не открылся файл, кончилось место); пусто,
+     * если пишется. Захват во временный файл с такой ошибкой сохранить нельзя: в
+     * файле не всё, что на экране.
+     */
     QString recordError() const { return m_recordError; }
 
     /* Замечание к открытому файлу (например, что он оборван); пусто, если всё в порядке. */
@@ -162,7 +205,12 @@ public:
     /*
      * Копирует захват в файл; идущий захват при этом продолжается. Захват из
      * нескольких файлов пишется одним файлом (writeMergedCapture) вместе с общим
-     * файлом меток, и дальше он - захват из этого одного файла.
+     * файлом меток, и дальше он - захват из этого одного файла. Захват в папку
+     * архива не сохраняется: он уже там (false и объяснение в error).
+     *
+     * Метки захвата в папку пишутся сразу в файлы меток частей (PartMarks): метка -
+     * в файл той части, в которую попадает её начало. Часть, удалённая кольцом,
+     * уносит свои метки и из захвата.
      */
     bool saveCapture(const QString &path, QString *error = nullptr);
 
@@ -181,6 +229,9 @@ signals:
     /* Изменилось состояние захвата, его файл или ошибка записи. */
     void captureChanged();
 
+    /* На диске записи свободно меньше порога предупреждения; один раз, пока место не освободится. */
+    void spaceLow(qint64 freeBytes);
+
 private:
     TimeUs startRecording(QString *error);
     void beginCapture(TimeUs originMono, const QString &recordError);
@@ -190,6 +241,8 @@ private:
     void onAdapterState(const QString &id, bool open, const QString &error);
     void onSerialState(const QString &port, bool open, const QString &error);
     void onRecorderState(bool recording, const QString &path, const QString &error);
+    void onPartStarted(const QString &path, qint64 startMonoUs);
+    void onPartDeleted(const QString &path);
 
     void onMarksChanged();
 
@@ -223,6 +276,12 @@ private:
     QVector<CapturePart> m_parts; // файлы открытого захвата
     QString m_recordError;
     QString m_captureNote;
+
+    RecordMode m_recordMode = RecordMode::TempFile;
+    ArchiveFolderOptions m_recordOptions;
+    bool m_folderCapture = false; // текущий захват пишется в папку архива
+    QString m_captureFolder;
+    ArchiveStatus m_archiveStatus;
 
     /* Пока замок держится, другой запуск программы не сочтёт временный файл брошенным. */
     std::unique_ptr<QLockFile> m_tempLock;

@@ -326,4 +326,31 @@ QString formatDuration(const TimeUs duration)
     return text;
 }
 
+QString formatSize(const qint64 bytes)
+{
+    static const char *const units[] = {"Б", "КБ", "МБ", "ГБ", "ТБ", "ПБ"};
+
+    if (bytes < 0) {
+        return QStringLiteral("?");
+    }
+
+    double value = static_cast<double>(bytes);
+    int unit = 0;
+
+    while (value >= 1024.0 && unit < 5) {
+        value /= 1024.0;
+        unit++;
+    }
+
+    /* Байты дробей не имеют; дальше - знак после точки, пока число меньше 10, и без нулевой дроби. */
+    const bool whole = (unit == 0 || value >= 9.95);
+    QString number = whole ? QString::number(qRound64(value)) : QString::number(value, 'f', 1);
+
+    if (number.endsWith(QLatin1String(".0"))) {
+        number.chop(2);
+    }
+
+    return number + QLatin1Char(' ') + QString::fromUtf8(units[unit]);
+}
+
 } // namespace um

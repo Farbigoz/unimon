@@ -354,6 +354,12 @@ bool operator==(const SourceChoice &a, const SourceChoice &b)
            && a.reconnect == b.reconnect;
 }
 
+bool operator==(const RecordingChoice &a, const RecordingChoice &b)
+{
+    return a.folder == b.folder && a.path == b.path && a.periodMinutes == b.periodMinutes && a.partMb == b.partMb
+           && a.ring == b.ring && a.ringGb == b.ringGb && a.ringDays == b.ringDays && a.minFreeGb == b.minFreeGb;
+}
+
 bool operator==(const ExportChoice &a, const ExportChoice &b)
 {
     return a.form == b.form && a.time == b.time && a.raw == b.raw && a.separator == b.separator
@@ -446,6 +452,18 @@ bool Session::save(const QString &path, QString *error) const
     ex.insert(QStringLiteral("bom"), exportChoice.bom);
     ex.insert(QStringLiteral("dir"), exportChoice.dir);
     o.insert(QStringLiteral("export"), ex);
+
+    QJsonObject rec;
+
+    rec.insert(QStringLiteral("mode"), recording.folder ? QStringLiteral("folder") : QStringLiteral("temp"));
+    rec.insert(QStringLiteral("folder"), recording.path);
+    rec.insert(QStringLiteral("periodMin"), recording.periodMinutes);
+    rec.insert(QStringLiteral("partMb"), recording.partMb);
+    rec.insert(QStringLiteral("limit"), recording.ring ? QStringLiteral("ring") : QStringLiteral("stop"));
+    rec.insert(QStringLiteral("ringGb"), recording.ringGb);
+    rec.insert(QStringLiteral("ringDays"), recording.ringDays);
+    rec.insert(QStringLiteral("minFreeGb"), recording.minFreeGb);
+    o.insert(QStringLiteral("recording"), rec);
 
     const QString dir = QFileInfo(path).absolutePath();
 
@@ -546,6 +564,28 @@ bool Session::load(const QString &path, Session &out, QString *error)
         && QStringLiteral(",.").contains(decimal) && separator != decimal) {
         s.exportChoice.separator = separator.at(0);
         s.exportChoice.decimal = decimal.at(0);
+    }
+
+    /* Куда писать захват: число вне разумного - испорченный файл, остаётся значение по умолчанию. */
+    const QJsonObject rec = o.value(QStringLiteral("recording")).toObject();
+    const auto number = [&rec](const char *key, const int fallback, const int min, const int max) {
+        const int value = rec.value(QLatin1String(key)).toInt(fallback);
+
+        return (value >= min && value <= max) ? value : fallback;
+    };
+
+    s.recording.folder = rec.value(QStringLiteral("mode")).toString() == QLatin1String("folder");
+    s.recording.path = rec.value(QStringLiteral("folder")).toString();
+    s.recording.periodMinutes = number("periodMin", s.recording.periodMinutes, 1, 24 * 60);
+    s.recording.partMb = number("partMb", s.recording.partMb, kMinPartMb, kMaxPartMb);
+    s.recording.ring = rec.value(QStringLiteral("limit")).toString() == QLatin1String("ring");
+    s.recording.ringGb = number("ringGb", s.recording.ringGb, 0, kMaxRingGb);
+    s.recording.ringDays = number("ringDays", s.recording.ringDays, 0, kMaxRingDays);
+    s.recording.minFreeGb = number("minFreeGb", s.recording.minFreeGb, kMinFreeGbMin, kMinFreeGbMax);
+
+    /* Папка без пути - писать некуда: временный файл. */
+    if (s.recording.path.isEmpty()) {
+        s.recording.folder = false;
     }
 
     const QJsonObject src = o.value(QStringLiteral("sources")).toObject();

@@ -18,6 +18,9 @@
  * Живёт в потоке ввода-вывода, рядом с источниками: смена файла происходит между
  * двумя пачками датаграмм, и ни одна датаграмма не теряется и не попадает в оба
  * файла.
+ *
+ * Файлами управляет ArchiveFolder (archivefolder.h): папка с частями и сторож
+ * свободного места; Engine и Monitor открывают и закрывают файлы через неё.
  */
 
 #include "unimon/core/datagram.h"
@@ -46,6 +49,9 @@ public:
      */
     bool open(const QString &path, TimeUs nowMono, QString *error = nullptr);
     void close();
+
+    /* Закрывает файл, как close(), но сообщает о закрытии с ошибкой error: запись оборвана. */
+    void abort(const QString &error);
 
     bool isRecording() const { return m_recorder.isRecording(); }
     QString path() const { return m_path; }

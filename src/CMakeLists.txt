@@ -59,6 +59,8 @@ add_library(unimon_io STATIC
     unimon/io/recorder.h
     unimon/io/archivewriter.cpp
     unimon/io/archivewriter.h
+    unimon/io/archivefolder.cpp
+    unimon/io/archivefolder.h
     unimon/io/sourceset.cpp
     unimon/io/sourceset.h
 )
@@ -116,6 +118,8 @@ add_library(unimon_ui STATIC
     unimon/app/markspanel.cpp
     unimon/app/markspanel.h
     unimon/app/plottab.cpp
+    unimon/app/recordingdialog.cpp
+    unimon/app/recordingdialog.h
     unimon/app/plottab.h
     unimon/app/timeaxis.cpp
     unimon/app/timeaxis.h

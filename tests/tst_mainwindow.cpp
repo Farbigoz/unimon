@@ -12,6 +12,8 @@
 #include "unimon/engine/engine.h"
 #include "unimon/app/exportdialog.h"
 #include "unimon/app/mainwindow.h"
+#include "unimon/app/recordingdialog.h"
+#include "unimon/io/archivefolder.h"
 #include "unimon/io/serialsource.h"
 #include "unimon/app/markspanel.h"
 #include "unimon/app/plottab.h"
@@ -38,6 +40,8 @@
 #include <QTreeView>
 #include <QUdpSocket>
 #include <QDialog>
+#include <QDialogButtonBox>
+#include <QPushButton>
 #include <QTextBrowser>
 #include <QDockWidget>
 #include <QHeaderView>
@@ -1732,6 +1736,229 @@ private slots:
         QVERIFY2(window.windowTitle().endsWith(QStringLiteral(" — run_16.umrec")), qPrintable(window.windowTitle()));
         QVERIFY2(state->text().startsWith(QStringLiteral("Захват из файла · ")), qPrintable(state->text()));
 
+        window.close();
+    }
+
+    /* Диалог "Запись захвата": умолчания, папка и кольцо, перевод в настройки записи. */
+    void recordingDialogFields()
+    {
+        um::RecordingDialog dialog{um::RecordingChoice()};
+        auto *temp = dialog.findChild<QRadioButton *>(QStringLiteral("recordTemp"));
+        auto *folder = dialog.findChild<QRadioButton *>(QStringLiteral("recordFolder"));
+        auto *path = dialog.findChild<QLineEdit *>(QStringLiteral("recordFolderPath"));
+        auto *period = dialog.findChild<QComboBox *>(QStringLiteral("recordPeriod"));
+        auto *partMb = dialog.findChild<QSpinBox *>(QStringLiteral("recordPartMb"));
+        auto *ring = dialog.findChild<QRadioButton *>(QStringLiteral("recordLimitRing"));
+        auto *stop = dialog.findChild<QRadioButton *>(QStringLiteral("recordLimitStop"));
+        auto *ringGb = dialog.findChild<QSpinBox *>(QStringLiteral("recordRingGb"));
+        auto *ringDays = dialog.findChild<QSpinBox *>(QStringLiteral("recordRingDays"));
+        auto *minFree = dialog.findChild<QSpinBox *>(QStringLiteral("recordMinFreeGb"));
+        auto *buttons = dialog.findChild<QDialogButtonBox *>();
+
+        QVERIFY(temp && folder && path && period && partMb && ring && stop && ringGb && ringDays && minFree && buttons);
+
+        /* По умолчанию - временный файл, как раньше. */
+        QVERIFY(temp->isChecked());
+        QVERIFY(!path->isEnabled());
+        QCOMPARE(period->currentData().toInt(), 60);
+        QCOMPARE(partMb->value(), 1024);
+        QVERIFY(stop->isChecked());
+        QCOMPARE(ringGb->value(), 100);
+        QCOMPARE(ringDays->value(), 0);
+        QCOMPARE(minFree->value(), 2);
+        QVERIFY(dialog.choice() == um::RecordingChoice());
+
+        /* В папку без папки - нельзя. */
+        folder->setChecked(true);
+        QVERIFY(path->isEnabled());
+        QVERIFY(!ringGb->isEnabled());
+        QVERIFY(!buttons->button(QDialogButtonBox::Ok)->isEnabled());
+
+        path->setText(QDir::toNativeSeparators(QStringLiteral("D:/arch")));
+        period->setCurrentIndex(period->findData(15));
+        partMb->setValue(256);
+        ring->setChecked(true);
+        QVERIFY(ringGb->isEnabled() && ringDays->isEnabled());
+        ringGb->setValue(500);
+        ringDays->setValue(30);
+        minFree->setValue(5);
+        QVERIFY(buttons->button(QDialogButtonBox::Ok)->isEnabled());
+
+        const um::RecordingChoice c = dialog.choice();
+
+        QVERIFY(c.folder && c.ring);
+        QCOMPARE(c.path, QStringLiteral("D:/arch"));
+        QCOMPARE(c.periodMinutes, 15);
+
+        const um::ArchiveFolderOptions o = um::RecordingDialog::options(c);
+
+        QCOMPARE(o.folder, QStringLiteral("D:/arch"));
+        QCOMPARE(o.prefix, QStringLiteral("unimon"));
+        QCOMPARE(o.partSeconds, 15 * 60);
+        QCOMPARE(o.maxPartBytes, 256LL * 1024 * 1024);
+        QVERIFY(o.limit == um::ArchiveLimit::Ring);
+        QCOMPARE(o.ringMaxBytes, 500 * um::kGiB);
+        QCOMPARE(o.ringMaxDays, 30);
+        QCOMPARE(o.minFreeBytes, 5 * um::kGiB);
+        QCOMPARE(o.warnFreeBytes, 10 * um::kGiB);
+
+        /* Выбор из сеанса открывается как был. */
+        um::RecordingDialog again(c);
+
+        QVERIFY(again.choice() == c);
+    }
+
+    /* Запись в папку архива: части, строка состояния, "сохранить" закрыто, ничего не спрашивается, выбор помнится. */
+    void recordingToArchiveFolder()
+    {
+        QTemporaryDir dir;
+        const QString folder = dir.filePath(QStringLiteral("arch"));
+        um::RecordingChoice choice;
+        QString error;
+
+        choice.folder = true;
+        choice.path = folder;
+
+        {
+            um::MainWindow window;
+            bool asked = false;
+
+            window.setEraseConfirm([&asked] {
+                asked = true;
+                return true;
+            });
+            window.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+            auto *recording = window.findChild<QAction *>(QStringLiteral("recordingAction"));
+            auto *openFolder = window.findChild<QAction *>(QStringLiteral("openArchiveFolderAction"));
+            auto *archive = window.findChild<QLabel *>(QStringLiteral("archiveState"));
+            auto *state = window.findChild<QLabel *>(QStringLiteral("captureState"));
+            auto *bar = window.findChild<QToolBar *>(QStringLiteral("captureToolBar"));
+            QAction *save = nullptr;
+
+            for (QAction *a : bar->actions()) {
+                if (a->toolTip().startsWith(QStringLiteral("Сохранить захват"))) {
+                    save = a;
+                }
+            }
+
+            QVERIFY(recording && openFolder && archive && state && save);
+            QVERIFY(recording->isEnabled());
+            QVERIFY(window.recordingChoice() == um::RecordingChoice());
+            QVERIFY2(window.setRecordingChoice(choice, &error), qPrintable(error));
+            QVERIFY(window.engine()->recordMode() == um::Engine::RecordMode::Folder);
+
+            const quint16 port = freePort();
+
+            window.findChild<QSpinBox *>(QStringLiteral("udpPort"))->setValue(port);
+            startAction(window)->trigger();
+            QVERIFY(window.engine()->captureState() == um::Engine::CaptureState::Running);
+            QVERIFY(window.engine()->isFolderCapture());
+
+            Module module(port);
+
+            module.burst(1);
+            QTRY_VERIFY(window.engine()->ingest()->totals().datagrams > 0);
+
+            /* Строка состояния - про архив; сохранять нечего; куда писать - не меняется на ходу. */
+            QTRY_VERIFY2(archive->text().startsWith(QStringLiteral("Архив: %1 · часть ").arg(QDir::toNativeSeparators(QDir(folder).absolutePath()))),
+                         qPrintable(archive->text()));
+            QVERIFY2(archive->text().contains(QStringLiteral(" · 1 часть · ")), qPrintable(archive->text()));
+            QVERIFY2(archive->text().contains(QStringLiteral(" · свободно ")), qPrintable(archive->text()));
+            QVERIFY(archive->isVisible());
+            QVERIFY(!save->isEnabled());
+            QVERIFY2(save->toolTip().contains(QStringLiteral("уже записан в папку архива")), qPrintable(save->toolTip()));
+            QVERIFY(!recording->isEnabled());
+            QVERIFY(!window.setRecordingChoice(um::RecordingChoice(), &error));
+            QVERIFY2(state->text().contains(QStringLiteral("в папке архива")), qPrintable(state->text()));
+
+            /* Метка ложится в файл меток части. */
+            um::Mark mark;
+
+            mark.start = window.engine()->registry()->now();
+            mark.text = QStringLiteral("здесь");
+            window.engine()->marks()->add(mark);
+
+            const QStringList parts = um::archiveParts(folder);
+
+            QCOMPARE(parts.size(), 1);
+            QVERIFY(QFileInfo::exists(um::MarkStore::markFileFor(parts.first())));
+
+            /* Новый захват не спрашивает о сохранении: данные уже в папке. */
+            QVERIFY(window.confirmErase());
+            QVERIFY(!asked);
+
+            stopAction(window)->trigger();
+            QVERIFY(recording->isEnabled());
+            QVERIFY(!save->isEnabled());
+            QTRY_VERIFY(archive->text().isEmpty());
+            QVERIFY(window.confirmErase());
+            QVERIFY(!asked);
+
+            /* Папку открывают одним захватом. */
+            QVERIFY2(window.openArchiveFolder(folder, QString(), &error), qPrintable(error));
+            QVERIFY(window.engine()->captureState() == um::Engine::CaptureState::File);
+            QCOMPARE(window.engine()->captureFiles(), parts);
+            QCOMPARE(window.engine()->marks()->marks().size(), 1);
+            QVERIFY(save->isEnabled());
+
+            QVERIFY(!window.openArchiveFolder(dir.path(), QString(), &error));
+            QVERIFY2(error.contains(QStringLiteral("нет частей архива")), qPrintable(error));
+
+            window.close();
+        }
+
+        /* Выбор пережил перезапуск. */
+        um::Session session;
+
+        QVERIFY(um::Session::load(um::Session::defaultPath(), session));
+        QVERIFY(session.recording == choice);
+
+        um::MainWindow again;
+
+        QVERIFY(again.recordingChoice() == choice);
+        QVERIFY(again.engine()->recordMode() == um::Engine::RecordMode::Folder);
+        QCOMPARE(again.engine()->recordOptions().folder, folder);
+    }
+
+    /* Временный файл: мало места - предупреждение в строке состояния; меньше минимума - запись остановлена. */
+    void tempFileSpaceGuardInStatusBar()
+    {
+        std::atomic<qint64> free(3 * um::kGiB);
+        um::MainWindow window;
+
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        window.engine()->configureArchive([&free](um::ArchiveFolder *archive) {
+            archive->setPollIntervalMs(0);
+            archive->setFreeSpaceQuery([&free](const QString &) { return free.load(); });
+        });
+
+        auto *archive = window.findChild<QLabel *>(QStringLiteral("archiveState"));
+        auto *state = window.findChild<QLabel *>(QStringLiteral("captureState"));
+        const quint16 port = freePort();
+
+        window.findChild<QSpinBox *>(QStringLiteral("udpPort"))->setValue(port);
+        startAction(window)->trigger();
+        QVERIFY(!window.engine()->isFolderCapture());
+
+        /* По умолчанию минимум 2 ГБ, предупреждение - при 7 ГБ. */
+        QTRY_VERIFY2(archive->text().startsWith(QStringLiteral("Мало места для временного файла захвата: свободно 3 ГБ")),
+                     qPrintable(archive->text()));
+        QVERIFY(archive->text().contains(QStringLiteral("запись остановится при 2 ГБ")));
+
+        free = um::kGiB;
+        window.engine()->configureArchive([](um::ArchiveFolder *a) { a->poll(); });
+        QTRY_VERIFY(!window.engine()->recordError().isEmpty());
+        QTRY_VERIFY2(state->text().contains(QStringLiteral("на диск не пишется, сохранить захват не получится: на диске")),
+                     qPrintable(state->text()));
+        QVERIFY(state->text().contains(QStringLiteral("запись остановлена")));
+        QVERIFY(window.engine()->captureState() == um::Engine::CaptureState::Running);
+        QTRY_VERIFY(archive->text().isEmpty());
+
+        stopAction(window)->trigger();
+        window.setEraseConfirm([] { return true; });
         window.close();
     }
 };

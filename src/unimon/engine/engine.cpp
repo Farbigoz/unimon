@@ -1,5 +1,6 @@
 #include "unimon/engine/engine.h"
 
+#include "unimon/io/archivefolder.h"
 #include "unimon/io/archivewriter.h"
 #include "unimon/io/hsrsource.h"
 #include "unimon/io/serialsource.h"
@@ -137,7 +138,12 @@ Engine::Engine(QObject *parent)
     connect(m_sources.get(), &SourceSet::adapterWaiting, this, &Engine::adapterWaiting);
     connect(m_sources.get(), &SourceSet::serialWaiting, this, &Engine::serialWaiting);
     connect(m_sources.get(), &SourceSet::serialStats, this, &Engine::serialStats);
-    connect(m_sources->writer(), &ArchiveWriter::stateChanged, this, &Engine::onRecorderState);
+    connect(m_sources->archive(), &ArchiveFolder::stateChanged, this, &Engine::onRecorderState);
+    connect(m_sources->archive(), &ArchiveFolder::partStarted, this, &Engine::onPartStarted);
+    connect(m_sources->archive(), &ArchiveFolder::partDeleted, this, &Engine::onPartDeleted);
+    connect(m_sources->archive(), &ArchiveFolder::spaceLow, this, &Engine::spaceLow);
+    connect(m_sources->archive(), &ArchiveFolder::statusChanged, this,
+            [this](const ArchiveStatus &status) { m_archiveStatus = status; });
 }
 
 Engine::~Engine()
@@ -154,6 +160,27 @@ SerialSource *Engine::serialSource()
     return m_sources->serial();
 }
 
+bool Engine::setRecordMode(const RecordMode mode, const ArchiveFolderOptions &options, QString *error)
+{
+    if (m_state == CaptureState::Running) {
+        if (error) {
+            *error = QStringLiteral("идёт захват: куда его писать, меняется только между захватами");
+        }
+
+        return false;
+    }
+
+    m_recordMode = mode;
+    m_recordOptions = options;
+
+    return true;
+}
+
+void Engine::configureArchive(const std::function<void(ArchiveFolder *)> &f)
+{
+    m_sources->io([&] { f(m_sources->archive()); });
+}
+
 /*
  * Зовётся в потоке ввода-вывода. Начало захвата берётся здесь же: источники
  * ставят метки в этом потоке, поэтому всё прочитанное раньше получило метку
@@ -166,8 +193,15 @@ SerialSource *Engine::serialSource()
 TimeUs Engine::startRecording(QString *error)
 {
     const TimeUs origin = monoNowUs();
+    ArchiveFolder *archive = m_sources->archive();
 
-    m_sources->writer()->open(m_tempPath, origin, error);
+    /* Поток интерфейса ждёт в io(): настройки записи читаются без гонки. */
+    if (m_recordMode == RecordMode::Folder) {
+        archive->start(m_recordOptions, origin, error);
+    } else {
+        archive->setSpaceLimits(m_recordOptions.minFreeBytes, m_recordOptions.warnFreeBytes);
+        archive->openFile(m_tempPath, origin, error);
+    }
 
     return origin;
 }
@@ -196,6 +230,10 @@ void Engine::beginCapture(const TimeUs originMono, const QString &recordError)
     m_acceptLive = true;
     m_state = CaptureState::Running;
 
+    /* Папка, которая не открылась, - не захват в папку: на диске его нет вовсе. */
+    m_folderCapture = (m_recordMode == RecordMode::Folder) && recordError.isEmpty();
+    m_captureFolder = m_folderCapture ? QDir(m_recordOptions.folder).absolutePath() : QString();
+
     emit captureChanged();
 }
 
@@ -205,7 +243,7 @@ void Engine::endCaptureIfIdle()
         return;
     }
 
-    m_sources->io([this] { m_sources->writer()->close(); });
+    m_sources->io([this] { m_sources->archive()->close(); });
 
     /* Датаграммы, которые ещё в очереди к этому потоку, получили метку раньше: за "сейчас" они не выйдут. */
     m_registry.stopClock(monoNowUs() - m_origin);
@@ -407,6 +445,7 @@ void Engine::clearCapture()
     m_partMarks.clear();
     m_marks.clear();
     m_state = CaptureState::Empty;
+    m_folderCapture = false;
     QFile::remove(m_tempPath);
 
     emit captureChanged();
@@ -449,6 +488,7 @@ bool Engine::openCaptures(const QStringList &paths, QString *error)
     m_parts = info.parts;
     m_capturePath = m_parts.first().path;
     m_recordError.clear();
+    m_folderCapture = false;
 
     if (several) {
         m_captureNote = damagedPartsNote(m_parts);
@@ -520,7 +560,8 @@ void Engine::onMarksChanged()
     }
 
     QString error;
-    const bool ok = (m_partMarks.partCount() > 1) ? m_partMarks.save(m_marks, &error) : writeMarks(m_marksPath, &error);
+    const bool byParts = m_folderCapture || m_partMarks.partCount() > 1;
+    const bool ok = byParts ? m_partMarks.save(m_marks, &error) : writeMarks(m_marksPath, &error);
 
     if (!ok) {
         m_captureNote = QStringLiteral("метки не сохранены: %1").arg(error);
@@ -545,9 +586,13 @@ bool Engine::saveCapture(const QString &path, QString *error)
 
     if (m_state == CaptureState::Empty) {
         text = QStringLiteral("сохранять нечего: захват пуст");
+    } else if (m_state != CaptureState::File && m_folderCapture) {
+        text = QStringLiteral("захват уже записан в папку архива %1 частями; открыть их одним захватом - "
+                              "«Захват → Открыть папку архива…»")
+                   .arg(QDir::toNativeSeparators(m_captureFolder));
     } else if (m_state != CaptureState::File && !m_recordError.isEmpty()) {
-        /* Во временном файле не то, что на экране: только начало захвата или вовсе прежний захват. */
-        text = QStringLiteral("захват не записывался на диск (%1)").arg(m_recordError);
+        /* Во временном файле не то, что на экране: только начало захвата, вовсе ничего или прежний захват. */
+        text = QStringLiteral("захват записан на диск не целиком (%1)").arg(m_recordError);
     } else if (m_state == CaptureState::File && m_parts.size() > 1) {
         ok = saveMerged(path, text);
     } else {
@@ -638,6 +683,11 @@ bool Engine::saveMerged(const QString &path, QString &error)
 
 bool Engine::hasUnsavedCapture() const
 {
+    /* Захват в папку уже на диске - если только запись не остановилась. */
+    if (m_folderCapture && m_recordError.isEmpty() && m_state != CaptureState::File) {
+        return false;
+    }
+
     switch (m_state) {
     case CaptureState::Running:
         return m_ingest.totals().datagrams > 0;
@@ -718,6 +768,50 @@ void Engine::onRecorderState(const bool, const QString &, const QString &error)
         m_recordError = error;
 
         emit captureChanged();
+    }
+}
+
+void Engine::onPartStarted(const QString &path, const qint64 startMonoUs)
+{
+    /* Сообщение могло задержаться в очереди с прежнего захвата: его части начаты раньше нынешнего. */
+    if (!m_folderCapture || m_state == CaptureState::File || startMonoUs < m_origin) {
+        return;
+    }
+
+    m_partMarks.addPart({path, startMonoUs - m_origin});
+
+    if (m_marksPath.isEmpty()) {
+        m_marksPath = MarkStore::markFileFor(path);
+    }
+
+    /* Метки, поставленные до первой части, ложатся в файлы только теперь. */
+    QString error;
+
+    if (!m_partMarks.save(m_marks, &error)) {
+        m_captureNote = QStringLiteral("метки не сохранены: %1").arg(error);
+        emit captureChanged();
+    }
+}
+
+void Engine::onPartDeleted(const QString &path)
+{
+    if (!m_folderCapture || m_state == CaptureState::File) {
+        return;
+    }
+
+    /* Файл меток удалён вместе с частью: её метки уходят и из захвата. */
+    const QVector<int> gone = m_partMarks.removePart(path, m_marks);
+
+    m_marksQuiet = true;
+
+    for (const int id : gone) {
+        m_marks.remove(id);
+    }
+
+    m_marksQuiet = false;
+
+    if (m_marksPath == MarkStore::markFileFor(path)) {
+        m_marksPath = m_partMarks.partCount() > 0 ? MarkStore::markFileFor(m_partMarks.firstPart()) : QString();
     }
 }
 

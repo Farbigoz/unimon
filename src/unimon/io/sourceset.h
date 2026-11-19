@@ -3,6 +3,8 @@
 /*
  * Источники приёма и запись сырого потока в одном потоке ввода-вывода. Общая
  * часть захвата unimon (Engine) и монитора для программы-хоста (Monitor).
+ * Запись - ArchiveWriter (файл) под управлением ArchiveFolder (папка с частями,
+ * сторож свободного места): файлы открываются и закрываются через archive().
  *
  * Сам набор живёт в потоке того, кто его создал. Источники (UDP, кольцо HSR,
  * COM-порты) и запись (ArchiveWriter) работают в своём потоке "unimon-io": там
@@ -35,6 +37,7 @@ class QTimer;
 
 namespace um {
 
+class ArchiveFolder;
 class ArchiveWriter;
 class HsrSource;
 class SerialSource;
@@ -121,6 +124,7 @@ public:
     HsrSource *hsr() const { return m_hsr; }
     SerialSource *serial() const { return m_serial; }
     ArchiveWriter *writer() const { return m_writer; }
+    ArchiveFolder *archive() const { return m_archive; }
 
     /*
      * Команды портам и картам в самом потоке ввода-вывода: звать только внутри
@@ -223,6 +227,7 @@ private:
     HsrSource *m_hsr;
     SerialSource *m_serial;
     ArchiveWriter *m_writer;
+    ArchiveFolder *m_archive;
     QTimer *m_retryTimer; // в потоке ввода-вывода
 
     bool m_autoReconnect = false; // в потоке владельца, для autoReconnect()

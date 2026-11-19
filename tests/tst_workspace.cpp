@@ -658,6 +658,58 @@ private slots:
         QCOMPARE(out.exportChoice.decimal, QChar(QLatin1Char(',')));
     }
 
+    /* Куда писать захват запоминается; без ключа и с испорченными значениями - умолчания (временный файл). */
+    void sessionRecordingChoice()
+    {
+        QTemporaryDir dir;
+
+        QVERIFY(dir.isValid());
+
+        Session s;
+        Session out;
+        const QString path = dir.filePath(QStringLiteral("s.json"));
+
+        QVERIFY(s.recording == RecordingChoice());
+        QVERIFY(!s.recording.folder);
+        QCOMPARE(s.recording.periodMinutes, 60);
+        QCOMPARE(s.recording.partMb, 1024);
+        QVERIFY(!s.recording.ring);
+        QCOMPARE(s.recording.ringGb, 100);
+        QCOMPARE(s.recording.ringDays, 0);
+        QCOMPARE(s.recording.minFreeGb, 2);
+
+        s.recording.folder = true;
+        s.recording.path = QStringLiteral("D:/архив");
+        s.recording.periodMinutes = 15;
+        s.recording.partMb = 512;
+        s.recording.ring = true;
+        s.recording.ringGb = 300;
+        s.recording.ringDays = 90;
+        s.recording.minFreeGb = 10;
+
+        QVERIFY(s.save(path));
+        QVERIFY(Session::load(path, out));
+        QVERIFY(out.recording == s.recording);
+
+        /* Старый файл без ключа. */
+        QVERIFY(writeText(path, "{\"format\":\"unimon-session\",\"version\":1}"));
+        QVERIFY(Session::load(path, out));
+        QVERIFY(out.recording == RecordingChoice());
+
+        /* Числа вне разумного - по умолчанию; папка без пути - временный файл. */
+        QVERIFY(writeText(path, "{\"format\":\"unimon-session\",\"version\":1,"
+                                "\"recording\":{\"mode\":\"folder\",\"folder\":\"\",\"periodMin\":0,\"partMb\":-5,"
+                                "\"limit\":\"ring\",\"ringGb\":-1,\"ringDays\":99999999,\"minFreeGb\":0}}"));
+        QVERIFY(Session::load(path, out));
+        QVERIFY(!out.recording.folder);
+        QVERIFY(out.recording.ring);
+        QCOMPARE(out.recording.periodMinutes, 60);
+        QCOMPARE(out.recording.partMb, 1024);
+        QCOMPARE(out.recording.ringGb, 100);
+        QCOMPARE(out.recording.ringDays, 0);
+        QCOMPARE(out.recording.minFreeGb, 2);
+    }
+
     void defaultPathEndsWithSessionJson()
     {
         QStandardPaths::setTestModeEnabled(true);

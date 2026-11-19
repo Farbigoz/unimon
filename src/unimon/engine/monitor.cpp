@@ -2,6 +2,7 @@
 
 #include "unimon/core/ingest.h"
 #include "unimon/io/adapterwatcher.h"
+#include "unimon/io/archivefolder.h"
 #include "unimon/io/archivewriter.h"
 #include "unimon/io/serialsource.h"
 
@@ -233,15 +234,27 @@ Monitor::Monitor(QObject *parent) : StateView(parent), m_sources(new SourceSet)
     connect(m_sources.get(), &SourceSet::sourceStateChanged, this, &Monitor::sourceStateChanged);
     connect(m_sources.get(), &SourceSet::sourceWaiting, this, &Monitor::sourceWaiting);
     connect(m_sources.get(), &SourceSet::serialStats, this, &Monitor::serialStats);
-    connect(m_sources->writer(), &ArchiveWriter::stateChanged, this,
+    connect(m_sources->archive(), &ArchiveFolder::stateChanged, this,
             [this](const bool recording, const QString &path, const QString &error) {
                 /* Закрытие прежнего файла приходит уже после того, как начат следующий. */
-                if (!recording && path == m_archivePath) {
+                if (recording && !m_archiveFolder.isEmpty()) {
+                    m_archivePath = path; // следующая часть папки
+                } else if (!recording && !error.isEmpty()) {
+                    m_archivePath.clear(); // запись оборвалась; в папку она тоже больше не идёт
+                    m_archiveFolder.clear();
+                } else if (!recording && path == m_archivePath) {
                     m_archivePath.clear();
                 }
 
                 emit archiveStateChanged(recording, path, error);
             });
+
+    ArchiveFolder *archive = m_sources->archive();
+
+    connect(archive, &ArchiveFolder::partStarted, this, [this](const QString &path, qint64) { emit archivePartStarted(path); });
+    connect(archive, &ArchiveFolder::partClosed, this, &Monitor::archivePartClosed);
+    connect(archive, &ArchiveFolder::partDeleted, this, &Monitor::archivePartDeleted);
+    connect(archive, &ArchiveFolder::spaceLow, this, &Monitor::archiveSpaceLow);
 
     m_coreThread.start();
 
@@ -373,9 +386,31 @@ bool Monitor::startArchive(const QString &path, QString *error)
     bool ok = false;
     QString text;
 
-    m_sources->io([&] { ok = m_sources->writer()->open(path, monoNowUs(), &text); });
+    m_sources->io([&] { ok = m_sources->archive()->openFile(path, monoNowUs(), &text); });
 
     m_archivePath = ok ? path : QString();
+    m_archiveFolder.clear();
+
+    if (!ok && error) {
+        *error = text;
+    }
+
+    return ok;
+}
+
+bool Monitor::startArchiveFolder(const ArchiveFolderOptions &options, QString *error)
+{
+    bool ok = false;
+    QString text;
+    ArchiveStatus status;
+
+    m_sources->io([&] {
+        ok = m_sources->archive()->start(options, monoNowUs(), &text);
+        status = m_sources->archive()->status();
+    });
+
+    m_archivePath = ok ? status.file : QString();
+    m_archiveFolder = ok ? status.folder : QString();
 
     if (!ok && error) {
         *error = text;
@@ -386,9 +421,38 @@ bool Monitor::startArchive(const QString &path, QString *error)
 
 void Monitor::stopArchive()
 {
-    m_sources->io([this] { m_sources->writer()->close(); });
+    m_sources->io([this] { m_sources->archive()->close(); });
 
     m_archivePath.clear();
+    m_archiveFolder.clear();
+}
+
+QStringList Monitor::archiveParts() const
+{
+    QStringList parts;
+
+    m_sources->io([&] { parts = m_sources->archive()->parts(); });
+
+    return parts;
+}
+
+ArchiveStatus Monitor::archiveStatus() const
+{
+    ArchiveStatus status;
+
+    m_sources->io([&] { status = m_sources->archive()->status(); });
+
+    return status;
+}
+
+void Monitor::setArchiveSpaceGuard(const qint64 minFreeBytes, const qint64 warnFreeBytes)
+{
+    m_sources->io([&] { m_sources->archive()->setSpaceLimits(minFreeBytes, warnFreeBytes); });
+}
+
+void Monitor::configureArchive(const std::function<void(ArchiveFolder *)> &f)
+{
+    m_sources->io([&] { f(m_sources->archive()); });
 }
 
 qint64 Monitor::archiveSize() const
@@ -465,7 +529,7 @@ bool Monitor::setArchiveNote(const QString &note, QString *error)
     bool ok = false;
     QString message;
 
-    m_sources->io([&] { ok = m_sources->writer()->setNote(note, &message); });
+    m_sources->io([&] { ok = m_sources->archive()->setNote(note, &message); });
 
     if (!ok && error) {
         *error = message;
