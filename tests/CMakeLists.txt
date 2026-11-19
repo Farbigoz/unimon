@@ -1,3 +1,6 @@
+# Тесты QtTest объявляют классы с Q_OBJECT прямо в .cpp.
+set(CMAKE_AUTOMOC ON)
+
 get_target_property(_unimon_qmake ${UNIMON_QT}::qmake IMPORTED_LOCATION)
 get_filename_component(_unimon_qt_bin "${_unimon_qmake}" DIRECTORY)
 
@@ -39,3 +42,5 @@ unimon_add_test(tst_markspanel)
 unimon_add_test(tst_query)
 unimon_add_test(tst_mcpserver)
 unimon_add_test(tst_serialsource)
+unimon_add_test(tst_monitor)
+unimon_add_test(tst_player)

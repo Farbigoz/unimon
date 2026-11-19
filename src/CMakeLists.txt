@@ -1,102 +1,143 @@
+# Заголовки подключаются с префиксом: #include "unimon/core/registry.h".
+set(UNIMON_SRC ${CMAKE_CURRENT_SOURCE_DIR}/unimon)
+
 # proto: разбор форматов, чистый C++ без Qt.
 add_library(unimon_proto STATIC
-    proto/udiagrx.cpp
-    proto/udiagrx.h
-    proto/hsrframe.cpp
-    proto/hsrframe.h
-    ${CMAKE_SOURCE_DIR}/proto/udiag/udiag.hpp
-    ${CMAKE_SOURCE_DIR}/proto/udiag/udiag_frame.hpp
+    unimon/proto/udiagrx.cpp
+    unimon/proto/udiagrx.h
+    unimon/proto/hsrframe.cpp
+    unimon/proto/hsrframe.h
+    ${PROJECT_SOURCE_DIR}/proto/udiag/udiag.hpp
+    ${PROJECT_SOURCE_DIR}/proto/udiag/udiag_frame.hpp
 )
 # proto/ в корне - библиотека отправителя udiag: из неё берутся константы формата.
-target_include_directories(unimon_proto PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/proto)
-set_target_properties(unimon_proto PROPERTIES AUTOMOC OFF)
+target_include_directories(unimon_proto PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/proto)
 unimon_setup_target(unimon_proto)
+add_library(unimon::proto ALIAS unimon_proto)
 
 # core: модель данных и конвейер приёма, без GUI.
 add_library(unimon_core STATIC
-    core/timebase.cpp
-    core/timebase.h
-    core/deviceclock.cpp
-    core/deviceclock.h
-    core/series.cpp
-    core/series.h
-    core/value.h
-    core/registry.cpp
-    core/registry.h
-    core/datagram.h
-    core/ingest.cpp
-    core/ingest.h
-    core/trace.cpp
-    core/trace.h
-    core/timeformat.cpp
-    core/timeformat.h
-    core/marks.cpp
-    core/marks.h
-    core/query.cpp
-    core/query.h
+    unimon/core/timebase.cpp
+    unimon/core/timebase.h
+    unimon/core/deviceclock.cpp
+    unimon/core/deviceclock.h
+    unimon/core/series.cpp
+    unimon/core/series.h
+    unimon/core/value.h
+    unimon/core/registry.cpp
+    unimon/core/registry.h
+    unimon/core/datagram.h
+    unimon/core/ingest.cpp
+    unimon/core/ingest.h
+    unimon/core/trace.cpp
+    unimon/core/trace.h
+    unimon/core/timeformat.cpp
+    unimon/core/timeformat.h
+    unimon/core/marks.cpp
+    unimon/core/marks.h
 )
-target_include_directories(unimon_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(unimon_core PUBLIC ${UNIMON_QT}::Core unimon_proto)
+set_target_properties(unimon_core PROPERTIES AUTOMOC ON)
 unimon_setup_target(unimon_core)
+add_library(unimon::core ALIAS unimon_core)
 
 # io: источники данных и запись сырого потока.
 add_library(unimon_io STATIC
-    io/udpsource.cpp
-    io/udpsource.h
-    io/pcapapi.cpp
-    io/pcapapi.h
-    io/hsrsource.cpp
-    io/hsrsource.h
-    io/serialsource.cpp
-    io/serialsource.h
-    io/adapterwatcher.cpp
-    io/adapterwatcher.h
-    io/recorder.cpp
-    io/recorder.h
-    io/mcpserver.cpp
-    io/mcpserver.h
+    unimon/io/udpsource.cpp
+    unimon/io/udpsource.h
+    unimon/io/pcapapi.cpp
+    unimon/io/pcapapi.h
+    unimon/io/hsrsource.cpp
+    unimon/io/hsrsource.h
+    unimon/io/serialsource.cpp
+    unimon/io/serialsource.h
+    unimon/io/adapterwatcher.cpp
+    unimon/io/adapterwatcher.h
+    unimon/io/recorder.cpp
+    unimon/io/recorder.h
+    unimon/io/archivewriter.cpp
+    unimon/io/archivewriter.h
 )
-target_include_directories(unimon_io PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(unimon_io PUBLIC ${UNIMON_QT}::Core ${UNIMON_QT}::Network ${UNIMON_QT}::SerialPort unimon_core)
 if(WIN32)
     target_link_libraries(unimon_io PRIVATE ws2_32)
 endif()
+set_target_properties(unimon_io PROPERTIES AUTOMOC ON)
 unimon_setup_target(unimon_io)
+add_library(unimon::io ALIAS unimon_io)
+
+# engine: то, что подключает программа-хост. Захват unimon (Engine), живой монитор
+# и воспроизведение архива. Без окон и без сервера MCP.
+add_library(unimon_engine STATIC
+    unimon/engine/engine.cpp
+    unimon/engine/engine.h
+    unimon/engine/stateview.cpp
+    unimon/engine/stateview.h
+    unimon/engine/monitor.cpp
+    unimon/engine/monitor.h
+    unimon/engine/player.cpp
+    unimon/engine/player.h
+)
+target_link_libraries(unimon_engine PUBLIC unimon_io)
+set_target_properties(unimon_engine PROPERTIES AUTOMOC ON)
+unimon_setup_target(unimon_engine)
+add_library(unimon::engine ALIAS unimon_engine)
+
+# agent: доступ ИИ-агента к захвату (инструменты и сервер MCP). Только для unimon и
+# unimon_mcp: в библиотеку для хоста не входит.
+if(UNIMON_BUILD_UI OR UNIMON_BUILD_TOOLS)
+    add_library(unimon_agent STATIC
+        unimon/agent/query.cpp
+        unimon/agent/query.h
+        unimon/agent/mcpserver.cpp
+        unimon/agent/mcpserver.h
+    )
+    target_link_libraries(unimon_agent PUBLIC ${UNIMON_QT}::Core ${UNIMON_QT}::Network unimon_core)
+    set_target_properties(unimon_agent PROPERTIES AUTOMOC ON)
+    unimon_setup_target(unimon_agent)
+endif()
+
+if(NOT UNIMON_BUILD_UI)
+    return()
+endif()
 
 # ui: окна приложения. Отдельной библиотекой, чтобы их можно было поднять в тестах.
 add_library(unimon_ui STATIC
-    app/engine.cpp
-    app/engine.h
-    app/icons.cpp
-    app/icons.h
-    app/mainwindow.cpp
-    app/mainwindow.h
-    app/markspanel.cpp
-    app/markspanel.h
-    app/plottab.cpp
-    app/plottab.h
-    app/waveformview.cpp
-    app/waveformview.h
-    app/signaltreemodel.cpp
-    app/signaltreemodel.h
-    app/theme.cpp
-    app/theme.h
-    app/sourcespanel.cpp
-    app/sourcespanel.h
-    app/traceconfig.h
-    app/workspace.cpp
-    app/workspace.h
+    unimon/app/icons.cpp
+    unimon/app/icons.h
+    unimon/app/mainwindow.cpp
+    unimon/app/mainwindow.h
+    unimon/app/markspanel.cpp
+    unimon/app/markspanel.h
+    unimon/app/plottab.cpp
+    unimon/app/plottab.h
+    unimon/app/waveformview.cpp
+    unimon/app/waveformview.h
+    unimon/app/signaltreemodel.cpp
+    unimon/app/signaltreemodel.h
+    unimon/app/theme.cpp
+    unimon/app/theme.h
+    unimon/app/sourcespanel.cpp
+    unimon/app/sourcespanel.h
+    unimon/app/traceconfig.h
+    unimon/app/workspace.cpp
+    unimon/app/workspace.h
 )
-target_include_directories(unimon_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(unimon_ui PUBLIC ${UNIMON_QT}::Widgets unimon_io)
+target_link_libraries(unimon_ui PUBLIC ${UNIMON_QT}::Widgets unimon_engine unimon_agent)
+set_target_properties(unimon_ui PROPERTIES AUTOMOC ON)
 unimon_setup_target(unimon_ui)
 
+if(NOT UNIMON_BUILD_APP)
+    return()
+endif()
+
 if(WIN32)
-    add_executable(unimon WIN32 app/main.cpp)
+    add_executable(unimon WIN32 main.cpp)
 else()
-    add_executable(unimon app/main.cpp)
+    add_executable(unimon main.cpp)
 endif()
 target_link_libraries(unimon PRIVATE unimon_ui)
+set_target_properties(unimon PROPERTIES AUTOMOC ON)
 unimon_setup_target(unimon)
 
 if(WIN32 AND UNIMON_DEPLOY_QT)

@@ -10,8 +10,8 @@
  *   capture_bench big.umrec
  */
 
-#include "app/engine.h"
-#include "app/waveformview.h"
+#include "unimon/engine/engine.h"
+#include "unimon/app/waveformview.h"
 
 #include <QApplication>
 #include <QElapsedTimer>

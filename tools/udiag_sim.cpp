@@ -18,7 +18,7 @@
 #include "udiag/udiag.hpp"
 #include "udiag/udiag_frame.hpp"
 
-#include "io/recorder.h"
+#include "unimon/io/recorder.h"
 
 #include <QCommandLineParser>
 #include <QCoreApplication>

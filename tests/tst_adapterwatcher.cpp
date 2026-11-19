@@ -3,7 +3,7 @@
  * сообщение только об изменениях.
  */
 
-#include "io/adapterwatcher.h"
+#include "unimon/io/adapterwatcher.h"
 
 #include <QSignalSpy>
 #include <QtTest>

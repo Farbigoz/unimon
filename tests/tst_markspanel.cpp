@@ -1,7 +1,7 @@
-#include "app/markspanel.h"
-#include "app/theme.h"
-#include "core/marks.h"
-#include "core/timeformat.h"
+#include "unimon/app/markspanel.h"
+#include "unimon/app/theme.h"
+#include "unimon/core/marks.h"
+#include "unimon/core/timeformat.h"
 
 #include <QApplication>
 #include <QClipboard>

@@ -3,7 +3,7 @@
  * (proto/udiag): схема описывается через udiag::, сообщения собираются ею же.
  */
 
-#include "proto/udiagrx.h"
+#include "unimon/proto/udiagrx.h"
 #include "udiag/udiag_frame.hpp"
 
 #include <QtTest>

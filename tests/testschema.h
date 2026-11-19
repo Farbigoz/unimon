@@ -8,7 +8,7 @@
  * "2A/CH/STATE".
  */
 
-#include "core/datagram.h"
+#include "unimon/core/datagram.h"
 #include "udiag/udiag.hpp"
 
 #include <QString>

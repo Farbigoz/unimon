@@ -1,0 +1,219 @@
+/*
+ * Пример программы-хоста на unimon::engine.
+ *
+ *   unimon_host_example live --udp 12345 [--archive D:/arch] [--split-min 60] [--watch 3A/CH/STATE ...]
+ *   unimon_host_example play D:/arch/run_2026-11-19_14-00-00.umrec [--speed 10]
+ *
+ * live - живой приём: печатает состояние связи, перезапуски и значения
+ *        отслеживаемых сигналов, пишет архив и сам нарезает его по времени;
+ *        при потере связи ставит метку в архив (журнал ведёт хост, не библиотека).
+ * play - воспроизведение архива с печатью тех же событий.
+ */
+
+#include "unimon/engine/monitor.h"
+#include "unimon/engine/player.h"
+
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QDir>
+#include <QTimer>
+
+#include <cstdio>
+
+using namespace um;
+
+namespace {
+
+QString linkName(const LinkState link)
+{
+    switch (link) {
+    case LinkState::Live:
+        return QStringLiteral("на связи");
+    case LinkState::Silent:
+        return QStringLiteral("НЕТ СВЯЗИ");
+    case LinkState::Unknown:
+        break;
+    }
+
+    return QStringLiteral("неизвестно");
+}
+
+void print(const QString &line)
+{
+    std::printf("%s\n", line.toLocal8Bit().constData());
+    std::fflush(stdout);
+}
+
+QString clock(const qint64 wallMs)
+{
+    return QDateTime::fromMSecsSinceEpoch(wallMs).toString(QStringLiteral("HH:mm:ss.zzz"));
+}
+
+/* Печать событий - одна и та же для живого приёма и воспроизведения. */
+void connectPrinting(StateView *view, const QStringList &watch)
+{
+    QObject::connect(view, &StateView::deviceAdded, [](const QString &name) { print("устройство: " + name); });
+
+    QObject::connect(view, &StateView::deviceLinkChanged, [](const QString &name, const LinkState link) {
+        print(QStringLiteral("связь %1: %2").arg(name, linkName(link)));
+    });
+
+    QObject::connect(view, &StateView::deviceRestarted, [view](const QString &name, const TimeUs at) {
+        print(QStringLiteral("перезапуск %1 в %2").arg(name, clock(view->toWallMs(at))));
+    });
+
+    QObject::connect(view, &StateView::signalRemoved, [](const QString &path) { print("сигнал пропал: " + path); });
+
+    QObject::connect(view, &StateView::valuesChanged, [watch](const QVector<Value> &values) {
+        for (const Value &v : values) {
+            if (!watch.isEmpty() && !watch.contains(v.path)) {
+                continue;
+            }
+
+            print(QStringLiteral("%1  %2 = %3").arg(v.valid ? clock(v.wallMs) : QStringLiteral("--:--:--.---"), v.path,
+                                                    v.valid ? v.text : QStringLiteral("нет значения")));
+        }
+    });
+}
+
+QString archivePath(const QString &dir)
+{
+    return QDir(dir).filePath(
+        QStringLiteral("run_%1.umrec").arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd_HH-mm-ss"))));
+}
+
+int live(QCoreApplication &app, const QStringList &args)
+{
+    quint16 udp = 12345;
+    QString archiveDir;
+    int splitMin = 60;
+    QStringList watch;
+
+    for (int i = 0; i + 1 < args.size(); i++) {
+        if (args[i] == "--udp") {
+            udp = static_cast<quint16>(args[++i].toUInt());
+        } else if (args[i] == "--archive") {
+            archiveDir = args[++i];
+        } else if (args[i] == "--split-min") {
+            splitMin = qMax(1, args[++i].toInt());
+        } else if (args[i] == "--watch") {
+            watch.append(args[++i]);
+        }
+    }
+
+    auto *monitor = new Monitor(&app);
+
+    connectPrinting(monitor, watch);
+
+    QObject::connect(monitor, &Monitor::sourceStateChanged,
+                     [](const SourceKind, const QString &id, const bool open, const QString &error) {
+                         print(QStringLiteral("источник %1: %2 %3").arg(id, open ? "открыт" : "закрыт", error));
+                     });
+
+    QObject::connect(monitor, &Monitor::archiveStateChanged,
+                     [](const bool recording, const QString &path, const QString &error) {
+                         print(QStringLiteral("архив %1: %2 %3").arg(recording ? "пишется" : "закрыт", path, error));
+                     });
+
+    /* Журнал связи ведёт хост: здесь он же ставит метку в архив. */
+    QObject::connect(monitor, &StateView::deviceLinkChanged, [monitor](const QString &name, const LinkState link) {
+        if (link == LinkState::Silent && monitor->isArchiving()) {
+            monitor->addMark(QStringLiteral("потеря связи с %1").arg(name));
+        }
+    });
+
+    if (!archiveDir.isEmpty()) {
+        QString error;
+
+        QDir().mkpath(archiveDir);
+
+        if (!monitor->startArchive(archivePath(archiveDir), &error)) {
+            print("архив не открылся: " + error);
+            return 1;
+        }
+
+        monitor->setArchiveNote(QStringLiteral("пример хоста, UDP %1").arg(udp));
+
+        /* Нарезку решает хост: новый файл каждые splitMin минут. */
+        auto *split = new QTimer(&app);
+
+        QObject::connect(split, &QTimer::timeout, [monitor, archiveDir] {
+            QString error;
+
+            if (!monitor->startArchive(archivePath(archiveDir), &error)) {
+                print("новый файл архива не открылся: " + error);
+            }
+        });
+
+        split->start(splitMin * 60 * 1000);
+    }
+
+    monitor->openUdp(udp);
+
+    return app.exec();
+}
+
+int play(QCoreApplication &app, const QStringList &args)
+{
+    if (args.isEmpty()) {
+        print("укажите файл архива");
+        return 1;
+    }
+
+    double speed = 1.0;
+
+    for (int i = 1; i + 1 < args.size(); i++) {
+        if (args[i] == "--speed") {
+            speed = args[++i].toDouble();
+        }
+    }
+
+    auto *player = new Player(&app);
+    QString error;
+
+    connectPrinting(player, {});
+
+    if (!player->open(args.first(), &error)) {
+        print("файл не открылся: " + error);
+        return 1;
+    }
+
+    print(QStringLiteral("файл: %1, %2 с, начало %3").arg(player->file()).arg(player->duration() / 1000000.0)
+              .arg(QDateTime::fromMSecsSinceEpoch(player->originWallMs()).toString(Qt::ISODate)));
+
+    for (const Player::DeviceTimeline &line : player->timeline()) {
+        print(QStringLiteral("  %1: интервалов приёма %2, перезапусков %3")
+                  .arg(line.device)
+                  .arg(line.reception.size())
+                  .arg(line.restarts.size()));
+    }
+
+    for (const Mark &mark : player->marks()) {
+        print(QStringLiteral("  метка %1 в %2: %3").arg(mark.id).arg(clock(player->toWallMs(mark.start)), mark.text));
+    }
+
+    QObject::connect(player, &Player::finished, &app, &QCoreApplication::quit);
+
+    player->setSpeed(speed);
+    player->play();
+
+    return app.exec();
+}
+
+} // namespace
+
+int main(int argc, char *argv[])
+{
+    QCoreApplication app(argc, argv);
+    QStringList args = app.arguments().mid(1);
+
+    if (args.isEmpty() || (args.first() != "live" && args.first() != "play")) {
+        print("unimon_host_example live --udp 12345 [--archive DIR] [--split-min 60] [--watch PATH ...]");
+        print("unimon_host_example play FILE.umrec [--speed 10]");
+        return 1;
+    }
+
+    const QString mode = args.takeFirst();
+
+    return (mode == "live") ? live(app, args) : play(app, args);
+}

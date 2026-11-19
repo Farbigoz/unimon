@@ -1,4 +1,4 @@
-#include "core/query.h"
+#include "unimon/agent/query.h"
 
 #include <QtTest>
 

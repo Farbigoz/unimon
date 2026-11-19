@@ -10,9 +10,9 @@
  * Инструмент show здесь ничего не делает: показывать некому.
  */
 
-#include "app/engine.h"
-#include "core/query.h"
-#include "io/mcpserver.h"
+#include "unimon/engine/engine.h"
+#include "unimon/agent/query.h"
+#include "unimon/agent/mcpserver.h"
 
 #include <QCommandLineParser>
 #include <QCoreApplication>

@@ -1,8 +1,8 @@
 #include "testschema.h"
 
-#include "core/ingest.h"
+#include "unimon/core/ingest.h"
 
-#include "core/value.h"
+#include "unimon/core/value.h"
 
 #include <QSignalSpy>
 #include <QtTest>

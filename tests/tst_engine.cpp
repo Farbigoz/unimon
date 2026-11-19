@@ -5,8 +5,8 @@
 
 #include "testschema.h"
 
-#include "app/engine.h"
-#include "io/serialsource.h"
+#include "unimon/engine/engine.h"
+#include "unimon/io/serialsource.h"
 #include "udiag/udiag_frame.hpp"
 
 #include <QSignalSpy>

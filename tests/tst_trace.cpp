@@ -1,4 +1,4 @@
-#include "core/trace.h"
+#include "unimon/core/trace.h"
 
 #include <QtTest>
 

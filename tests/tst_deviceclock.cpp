@@ -1,4 +1,4 @@
-#include "core/deviceclock.h"
+#include "unimon/core/deviceclock.h"
 
 #include <QtTest>
 

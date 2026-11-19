@@ -2,10 +2,10 @@
 
 #include "testschema.h"
 
-#include "app/plottab.h"
-#include "app/waveformview.h"
-#include "core/ingest.h"
-#include "core/timeformat.h"
+#include "unimon/app/plottab.h"
+#include "unimon/app/waveformview.h"
+#include "unimon/core/ingest.h"
+#include "unimon/core/timeformat.h"
 
 #include <QComboBox>
 #include <QDateTime>

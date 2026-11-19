@@ -1,4 +1,4 @@
-#include "app/signaltreemodel.h"
+#include "unimon/app/signaltreemodel.h"
 
 #include <QBrush>
 #include <QGuiApplication>

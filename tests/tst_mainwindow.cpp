@@ -8,14 +8,14 @@
 
 #include "testschema.h"
 
-#include "app/engine.h"
-#include "app/mainwindow.h"
-#include "io/serialsource.h"
-#include "app/markspanel.h"
-#include "app/plottab.h"
-#include "app/signaltreemodel.h"
-#include "app/sourcespanel.h"
-#include "app/waveformview.h"
+#include "unimon/engine/engine.h"
+#include "unimon/app/mainwindow.h"
+#include "unimon/io/serialsource.h"
+#include "unimon/app/markspanel.h"
+#include "unimon/app/plottab.h"
+#include "unimon/app/signaltreemodel.h"
+#include "unimon/app/sourcespanel.h"
+#include "unimon/app/waveformview.h"
 
 #include <QAction>
 #include <QCheckBox>
