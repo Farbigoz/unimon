@@ -39,6 +39,38 @@ QToolButton *makeButton(const QString &name, const QString &objectName, const QS
  */
 const char *const kWidestScale = "500 мкс/дел · окно 99.9 мкс";
 
+/*
+ * Надпись масштаба шириной по самой длинной надписи. Метрики шрифта меняются после
+ * создания: до показа они для основного монитора, а окно может открыться (или
+ * переехать) на монитор с другим масштабом; шрифт или стиль могут сменить. Поэтому
+ * ширина пересчитывается при показе и при каждой такой смене, а не один раз.
+ */
+class ScaleLabel : public QLabel
+{
+public:
+    explicit ScaleLabel(const QString &text) : QLabel(text) { fitWidest(); }
+
+protected:
+    bool event(QEvent *event) override
+    {
+        switch (event->type()) {
+        case QEvent::Show:
+        case QEvent::FontChange:
+        case QEvent::StyleChange:
+        case QEvent::ScreenChangeInternal:
+            fitWidest();
+            break;
+        default:
+            break;
+        }
+
+        return QLabel::event(event);
+    }
+
+private:
+    void fitWidest() { setMinimumWidth(fontMetrics().horizontalAdvance(QString::fromUtf8(kWidestScale)) + 8); }
+};
+
 } // namespace
 
 PlotTab::PlotTab(Registry *registry, QWidget *parent) : QWidget(parent)
@@ -79,12 +111,11 @@ PlotTab::PlotTab(Registry *registry, QWidget *parent) : QWidget(parent)
     m_help->setToolButtonStyle(Qt::ToolButtonTextOnly);
     m_help->setToolTip(QStringLiteral("Управление графиком\n\n") + WaveformView::helpText());
 
-    /* Масштаб: цена деления шкалы и ширина окна. Ширина по самой длинной надписи, чтобы соседи не ездили. */
-    m_scale = new QLabel(m_view->scaleText());
+    /* Масштаб: цена деления шкалы и ширина окна. Ширина по самой длинной надписи (ScaleLabel), чтобы соседи не ездили. */
+    m_scale = new ScaleLabel(m_view->scaleText());
     m_scale->setObjectName(QStringLiteral("scaleLabel"));
     m_scale->setToolTip(QStringLiteral("Масштаб: цена деления шкалы времени (шаг подписанных делений)\n"
                                        "и ширина видимого окна. Меняется колесом мыши и кнопками масштаба."));
-    m_scale->setMinimumWidth(m_scale->fontMetrics().horizontalAdvance(QString::fromUtf8(kWidestScale)) + 8);
     m_scale->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
 
     m_timeMode = new QComboBox;

@@ -127,9 +127,25 @@ QStringList TestMarksPanel::column(const int col) const
     return result;
 }
 
+/*
+ * Середина ячейки на экране. Ширина колонок по содержимому зависит от масштаба
+ * монитора, на котором открылось окно: при 175% колонки левее описания занимают
+ * почти всё окно, и описание оказывается за правым краем. Ячейку сначала
+ * прокручиваем в видимую часть - щелчок попадает в неё на любом мониторе.
+ */
 QPoint TestMarksPanel::cellCenter(const int row, const int col) const
 {
-    return view()->visualRect(view()->model()->index(row, col)).center();
+    const QModelIndex index = view()->model()->index(row, col);
+
+    view()->scrollTo(index);
+
+    const QPoint center = view()->visualRect(index).center();
+
+    if (!view()->viewport()->rect().contains(center)) {
+        qWarning("cell %d,%d is outside the viewport", row, col);
+    }
+
+    return center;
 }
 
 /* QTest::mouseDClick не посылает второе нажатие, а представление без него двойной щелчок не признаёт. */
