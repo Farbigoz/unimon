@@ -211,6 +211,43 @@ private slots:
         QVERIFY(!player.isOpen());
         QVERIFY(player.signalPaths().isEmpty());
     }
+
+    void exportCsv()
+    {
+        QTemporaryDir dir;
+        Player player;
+        QString error;
+        const QString csv = dir.filePath(QStringLiteral("p.csv"));
+        CsvExportOptions options;
+
+        options.signalPaths = QStringList({kState});
+        options.form = CsvForm::Long;
+        options.timeMode = TimeMode::Pc;
+        options.bom = false;
+
+        /* Без открытого файла - ошибка, файла нет. */
+        QVERIFY(!player.exportCsv(csv, options, &error));
+        QVERIFY(!error.isEmpty());
+        QVERIFY(!QFile::exists(csv));
+
+        QVERIFY(player.open(writeFile(dir.filePath(QStringLiteral("p.umrec")))));
+        QVERIFY2(player.exportCsv(csv, options, &error), qPrintable(error));
+
+        QFile file(csv);
+
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), QByteArray("time, s;signal;value;unit\r\n"
+                                            "1,000000;3A/CH/STATE;recv;\r\n"
+                                            "2,000000;3A/CH/STATE;tran;\r\n"
+                                            "10,000000;3A/CH/STATE;idle;\r\n"));
+        file.close();
+
+        /* Отмена: файл не меняется. */
+        QVERIFY(!player.exportCsv(csv, options, &error, [](qint64, qint64) { return false; }));
+        QVERIFY(!error.isEmpty());
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QVERIFY(file.readAll().startsWith("time, s;"));
+    }
 };
 
 QTEST_MAIN(TestPlayer)

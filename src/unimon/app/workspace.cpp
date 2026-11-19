@@ -354,6 +354,12 @@ bool operator==(const SourceChoice &a, const SourceChoice &b)
            && a.reconnect == b.reconnect;
 }
 
+bool operator==(const ExportChoice &a, const ExportChoice &b)
+{
+    return a.form == b.form && a.time == b.time && a.raw == b.raw && a.separator == b.separator
+           && a.decimal == b.decimal && a.bom == b.bom && a.dir == b.dir;
+}
+
 void Session::touchRecent(const QString &path)
 {
     if (path.isEmpty()) {
@@ -424,6 +430,19 @@ bool Session::save(const QString &path, QString *error) const
     mcp.insert(QStringLiteral("enabled"), mcpEnabled);
     mcp.insert(QStringLiteral("port"), mcpPort);
     o.insert(QStringLiteral("mcp"), mcp);
+
+    QJsonObject ex;
+
+    ex.insert(QStringLiteral("form"), exportChoice.form == CsvForm::Long ? QStringLiteral("long") : QStringLiteral("wide"));
+    ex.insert(QStringLiteral("time"), exportChoice.time == CsvTime::Wall   ? QStringLiteral("wall")
+                                      : exportChoice.time == CsvTime::Both ? QStringLiteral("both")
+                                                                           : QStringLiteral("elapsed"));
+    ex.insert(QStringLiteral("raw"), exportChoice.raw);
+    ex.insert(QStringLiteral("separator"), QString(exportChoice.separator));
+    ex.insert(QStringLiteral("decimal"), QString(exportChoice.decimal));
+    ex.insert(QStringLiteral("bom"), exportChoice.bom);
+    ex.insert(QStringLiteral("dir"), exportChoice.dir);
+    o.insert(QStringLiteral("export"), ex);
 
     const QString dir = QFileInfo(path).absolutePath();
 
@@ -498,6 +517,27 @@ bool Session::load(const QString &path, Session &out, QString *error)
 
     s.mcpEnabled = mcp.value(QStringLiteral("enabled")).toBool(false);
     s.mcpPort = (mcpPort >= 1 && mcpPort <= 65535) ? mcpPort : s.mcpPort;
+
+    /* Выбор экспорта: незнакомые значения - испорченный файл, остаётся выбор по умолчанию. */
+    const QJsonObject ex = o.value(QStringLiteral("export")).toObject();
+    const QString form = ex.value(QStringLiteral("form")).toString();
+    const QString time = ex.value(QStringLiteral("time")).toString();
+    const QString separator = ex.value(QStringLiteral("separator")).toString();
+    const QString decimal = ex.value(QStringLiteral("decimal")).toString();
+
+    s.exportChoice.form = (form == QLatin1String("long")) ? CsvForm::Long : CsvForm::Wide;
+    s.exportChoice.time = (time == QLatin1String("wall"))   ? CsvTime::Wall
+                          : (time == QLatin1String("both")) ? CsvTime::Both
+                                                            : CsvTime::Elapsed;
+    s.exportChoice.raw = ex.value(QStringLiteral("raw")).toBool(false);
+    s.exportChoice.bom = ex.value(QStringLiteral("bom")).toBool(true);
+    s.exportChoice.dir = ex.value(QStringLiteral("dir")).toString();
+
+    if (separator.size() == 1 && QStringLiteral(";,\t").contains(separator) && decimal.size() == 1
+        && QStringLiteral(",.").contains(decimal) && separator != decimal) {
+        s.exportChoice.separator = separator.at(0);
+        s.exportChoice.decimal = decimal.at(0);
+    }
 
     const QJsonObject src = o.value(QStringLiteral("sources")).toObject();
 

@@ -5,6 +5,7 @@
 #include "unimon/agent/mcpserver.h"
 
 #include "unimon/engine/engine.h"
+#include "unimon/app/exportdialog.h"
 #include "unimon/app/icons.h"
 #include "unimon/app/plottab.h"
 #include "unimon/app/signaltreemodel.h"
@@ -34,6 +35,7 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QProgressDialog>
 #include <QPushButton>
 #include <QStandardPaths>
 #include <QStatusBar>
@@ -466,6 +468,9 @@ void MainWindow::createMenus(SourcesPanel *sources)
     m_saveCapture = save;
     m_clearCapture = clear;
 
+    m_exportCsv = add(QStringLiteral("Экспорт в CSV…"), QKeySequence(Qt::CTRL | Qt::Key_E), &MainWindow::askExportCsv);
+    m_exportCsv->setObjectName(QStringLiteral("exportCsvAction"));
+
     capture->addAction(sources->startAction());
     capture->addAction(sources->stopAction());
 
@@ -645,6 +650,7 @@ void MainWindow::updateCaptureActions()
 
     m_saveCapture->setEnabled(any);
     m_clearCapture->setEnabled(any);
+    m_exportCsv->setEnabled(any);
 }
 
 QString MainWindow::freePlotName() const
@@ -674,6 +680,7 @@ PlotTab *MainWindow::createTab(const QString &name)
     /* Метки относятся к захвату: у всех графиков они общие. Метка, выбранная на графике, выделяется в списке. */
     tab->view()->setMarks(m_engine->marks());
     connect(tab->view(), &WaveformView::markActivated, m_marksPanel, &MarksPanel::selectMark);
+    connect(tab->view(), &WaveformView::exportRequested, this, &MainWindow::askExportCsv);
 
     connect(tab->view(), &WaveformView::tracesChanged, this, [this, tab] {
         if (tab == currentPlot()) {
@@ -1034,6 +1041,128 @@ void MainWindow::askClearCapture()
     if (answer == QMessageBox::Yes) {
         m_engine->clearCapture();
     }
+}
+
+void MainWindow::askExportCsv()
+{
+    if (m_engine->captureState() == Engine::CaptureState::Empty) {
+        statusBar()->showMessage(QStringLiteral("Экспортировать нечего: захват пуст"), kMessageMs);
+
+        return;
+    }
+
+    const Registry *registry = m_engine->registry();
+    ExportDialog::Context context;
+
+    for (int id = 0; id < registry->signalCount(); id++) {
+        context.allSignals.append(registry->signal(id).path);
+    }
+
+    context.treeSignals = m_filter->signalPaths(m_tree->selectionModel()->selectedRows());
+
+    if (const PlotTab *tab = currentPlot()) {
+        const WaveformView *view = tab->view();
+
+        /* Лучи, ожидающие своего сигнала, выгружать нечем. */
+        for (const QString &path : view->tracePaths()) {
+            if (registry->findSignal(path) >= 0) {
+                context.plotSignals.append(path);
+            }
+        }
+
+        context.cursors = view->cursor(0, &context.x1) && view->cursor(1, &context.x2);
+        context.windowFrom = view->viewStart();
+        context.windowTo = view->viewStart() + view->viewSpan();
+        context.mode = view->timeMode();
+    }
+
+    ExportDialog dialog(context, m_session.exportChoice, this);
+
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    m_session.exportChoice = dialog.choice();
+
+    /* Имя по захвату: файл захвата или время его начала. */
+    QString dir = m_session.exportChoice.dir;
+
+    if (dir.isEmpty()) {
+        dir = m_session.captureDir.isEmpty() ? defaultDir() : m_session.captureDir;
+    }
+
+    const QString base = !m_engine->captureFile().isEmpty()
+                             ? QFileInfo(m_engine->captureFile()).completeBaseName()
+                             : QDateTime::fromMSecsSinceEpoch(m_engine->captureStartWallMs()).toString(QStringLiteral("yyyyMMdd_HHmmss"));
+
+    QDir().mkpath(dir);
+
+    QString path = QFileDialog::getSaveFileName(this, QStringLiteral("Экспорт в CSV"), QStringLiteral("%1/%2.csv").arg(dir, base),
+                                                QStringLiteral("Таблица CSV (*.csv);;Все файлы (*)"));
+
+    if (path.isEmpty()) {
+        return;
+    }
+
+    path = withSuffix(path, QStringLiteral(".csv"));
+    m_session.exportChoice.dir = QFileInfo(path).absolutePath();
+
+    QString error;
+
+    if (!exportCsvFile(path, dialog.options(), &error) && !error.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("unimon"),
+                             QStringLiteral("Не удалось экспортировать в %1:\n%2").arg(QDir::toNativeSeparators(path), error));
+    }
+}
+
+bool MainWindow::exportCsvFile(const QString &path, const CsvExportOptions &options, QString *error)
+{
+    const Registry *registry = m_engine->registry();
+    const quint64 trimmed = registry->historyTrimmed();
+    QProgressDialog progress(QStringLiteral("Экспорт в CSV: %1").arg(QFileInfo(path).fileName()), QStringLiteral("Отмена"), 0,
+                             1000, this);
+    bool broken = false;
+
+    progress.setWindowTitle(QStringLiteral("Экспорт в CSV"));
+    progress.setWindowModality(Qt::WindowModal);
+    progress.setMinimumDuration(500);
+    progress.setAutoReset(false);
+
+    /*
+     * Полоса хода обрабатывает события, и идущий захват тем временем пополняется:
+     * выгружается принятое к началу экспорта. Сброс реестра или обрезка истории
+     * сдвинули бы отсчёты под ногами - тогда экспорт прерывается.
+     */
+    const QMetaObject::Connection reset = connect(registry, &Registry::aboutToReset, this, [&broken] { broken = true; });
+    const CsvExportResult result =
+        um::exportCsvFile(*registry, options, path, [&](const qint64 done, const qint64 total) {
+            progress.setValue(total > 0 ? static_cast<int>(done * 1000 / total) : 0);
+
+            broken = broken || registry->historyTrimmed() != trimmed;
+
+            return !broken && !progress.wasCanceled();
+        });
+
+    disconnect(reset);
+
+    if (result.ok) {
+        statusBar()->showMessage(QStringLiteral("Экспортировано строк: %1 → %2").arg(result.rows).arg(QDir::toNativeSeparators(path)),
+                                 kMessageMs);
+
+        return true;
+    }
+
+    if (error) {
+        *error = broken ? QStringLiteral("захват изменился во время экспорта (очищен или обрезана история); повторите экспорт")
+                 : result.cancelled ? QString()
+                                    : result.error;
+    }
+
+    if (result.cancelled && !broken) {
+        statusBar()->showMessage(QStringLiteral("Экспорт отменён"), kMessageMs);
+    }
+
+    return false;
 }
 
 void MainWindow::askOpenWorkspace()

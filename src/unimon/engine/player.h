@@ -24,6 +24,7 @@
  * порядка секунд). Подробное описание - docs/library.md.
  */
 
+#include "unimon/core/csvexport.h"
 #include "unimon/core/ingest.h"
 #include "unimon/core/marks.h"
 #include "unimon/core/registry.h"
@@ -102,6 +103,16 @@ public:
      * включительно, не больше maxCount - для графика или списка событий.
      */
     QVector<Value> history(const QString &path, TimeUs fromUs, TimeUs toUs, int maxCount = 100000) const;
+
+    /*
+     * История сигналов файла в CSV: формы, колонки и участок - см. core/csvexport.h.
+     * Участок и время в файле - на оси options.timeMode; позиции Player - это время
+     * ПК, для совпадения с ними задайте TimeMode::Pc. Файл пишется целиком или не
+     * пишется. false и текст в error, если файл архива не открыт, сигнала нет,
+     * записать не удалось или progress отменил экспорт.
+     */
+    bool exportCsv(const QString &path, const CsvExportOptions &options, QString *error = nullptr,
+                   const CsvProgress &progress = CsvProgress()) const;
 
     /* ---- Настройки ---- */
 

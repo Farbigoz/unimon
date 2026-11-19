@@ -238,6 +238,7 @@ player->play();
 | `marks()`, `note()` | метки и описание из файла меток рядом с архивом |
 | `nextChange(path, us)`, `previousChange(path, us)` | ближайшая смена значения после / до момента; −1 — нет. Для кнопок «к следующему событию» |
 | `history(path, from, to, max)` | значение на `from` и все смены до `to` — для графика или списка событий |
+| `exportCsv(path, options, &error, progress)` | история сигналов в файл CSV, см. [«Экспорт в CSV»](#экспорт-в-csv) |
 | `setUpdateRateHz`, `setLinkTimeoutMs`, `setDeviceLinkTimeoutMs` | как у `Monitor` |
 
 Сигналы `Player`: `positionChanged(us)`, `playingChanged(bool)`, `finished()` (дошли до конца и встали на паузу).
@@ -252,6 +253,44 @@ player->play();
 Связь на позиции считается по интервалам приёма: `Live`, если от последнего приёма прошло не больше таймаута, `Unknown` — до первого приёма.
 
 `open` разбирает файл в потоке хоста. Час захвата открывается за секунды; для больших файлов стоит показать ожидание. Перемотка мгновенная: состояние на позиции находится поиском по истории.
+
+### Экспорт в CSV
+
+`Player::exportCsv` выгружает историю сигналов открытого архива в таблицу — тот же экспорт, что «Файл → Экспорт в CSV…» в unimon:
+
+```cpp
+um::CsvExportOptions options;
+
+options.signalPaths = {"3A/CH/STATE", "3A/CH/ADC"};
+options.from = 60 * 1000000LL;                  // участок [from, to], мкс; без границ - весь файл
+options.to = 120 * 1000000LL;
+options.timeMode = um::TimeMode::Pc;            // ось позиций Player; по умолчанию - время устройств
+options.form = um::CsvForm::Long;               // Wide - колонка на сигнал (для Excel)
+options.time = um::CsvTime::Both;               // секунды от начала и время суток
+options.separator = QLatin1Char(',');          // по умолчанию ';' и ',' - для русского Excel
+options.decimal = QLatin1Char('.');
+options.bom = false;
+
+QString error;
+
+if (!player->exportCsv("D:/report/run.csv", options, &error))
+    showError(error);
+```
+
+| Поле `CsvExportOptions` | Что задаёт | По умолчанию |
+|---|---|---|
+| `signalPaths` | сигналы, в порядке колонок | — |
+| `from`, `to` | участок на оси, обе границы включены; первая строка — состояние на `from` | весь файл |
+| `timeMode` | ось времени: `Device` (время устройств, как на графике unimon) или `Pc` (время приёма — ось позиций `Player`) | `Device` |
+| `form` | `Wide` — строка на момент смены, колонка на сигнал, значения держатся до следующей смены; `Long` — `time, s; signal; value; unit`, строка на смену | `Wide` |
+| `time` | `Elapsed` — секунды от начала, `Wall` — время суток по часам ПК, `Both` | `Elapsed` |
+| `raw` | ещё и сырое число без масштаба | `false` |
+| `separator`, `decimal` | разделитель (`;`, `,`, табуляция) и десятичный знак (`,`, `.`) | `;` и `,` |
+| `bom` | UTF-8 с BOM (для Excel) | `true` |
+
+Числа пишутся числами (с масштабом, без единицы — она в заголовке или в колонке `unit`), перечисления — именем, строки — текстом. Неизвестное значение (до первого отсчёта, после перезапуска устройства до первого отсчёта новой эпохи) — пустая ячейка. Файл пишется целиком или не пишется: при ошибке и при отмене (`progress` вернул `false`) его нет. Выгрузка потоковая: четырёхчасовой захват — около секунды.
+
+Без `Player` — та же функция ядра для любого реестра: `um::exportCsvFile(registry, options, path, progress)` или `um::exportCsv(...)` в свой `QIODevice` (`unimon/core/csvexport.h`).
 
 ## Архив и unimon
 
@@ -276,3 +315,4 @@ player->play();
 | `unimon/io/hsrsource.h` | `NetAdapter` |
 | `unimon/core/marks.h` | `Mark`, `MarkAuthor` — для `Player::marks()` |
 | `unimon/core/registry.h` | `ValueKind` |
+| `unimon/core/csvexport.h` | `CsvExportOptions`, `CsvForm`, `CsvTime`, `exportCsv`, `exportCsvFile` — подключается вместе с `player.h` |

@@ -606,6 +606,49 @@ private slots:
                                                             SerialChoice{QStringLiteral("COM9"), 460800, false}}));
     }
 
+    /* Выбор экспорта в CSV запоминается; без ключа и с испорченными значениями - умолчания. */
+    void sessionExportChoice()
+    {
+        QTemporaryDir dir;
+
+        QVERIFY(dir.isValid());
+
+        Session s;
+        Session out;
+        const QString path = dir.filePath(QStringLiteral("s.json"));
+
+        QVERIFY(s.exportChoice == ExportChoice());
+        QVERIFY(s.exportChoice.form == CsvForm::Wide);
+        QCOMPARE(s.exportChoice.separator, QChar(QLatin1Char(';')));
+        QCOMPARE(s.exportChoice.decimal, QChar(QLatin1Char(',')));
+        QVERIFY(s.exportChoice.bom);
+
+        s.exportChoice.form = CsvForm::Long;
+        s.exportChoice.time = CsvTime::Both;
+        s.exportChoice.raw = true;
+        s.exportChoice.separator = QLatin1Char('\t');
+        s.exportChoice.decimal = QLatin1Char('.');
+        s.exportChoice.bom = false;
+        s.exportChoice.dir = QStringLiteral("D:/выгрузка");
+
+        QVERIFY(s.save(path));
+        QVERIFY(Session::load(path, out));
+        QVERIFY(out.exportChoice == s.exportChoice);
+
+        QVERIFY(writeText(path, "{\"format\":\"unimon-session\",\"version\":1}"));
+        QVERIFY(Session::load(path, out));
+        QVERIFY(out.exportChoice == ExportChoice());
+
+        /* Разделитель, совпадающий с десятичным знаком, - испорченный файл: оба по умолчанию. */
+        QVERIFY(writeText(path, "{\"format\":\"unimon-session\",\"version\":1,"
+                                "\"export\":{\"form\":\"tall\",\"time\":\"wall\",\"separator\":\",\",\"decimal\":\",\"}}"));
+        QVERIFY(Session::load(path, out));
+        QVERIFY(out.exportChoice.form == CsvForm::Wide);
+        QVERIFY(out.exportChoice.time == CsvTime::Wall);
+        QCOMPARE(out.exportChoice.separator, QChar(QLatin1Char(';')));
+        QCOMPARE(out.exportChoice.decimal, QChar(QLatin1Char(',')));
+    }
+
     void defaultPathEndsWithSessionJson()
     {
         QStandardPaths::setTestModeEnabled(true);

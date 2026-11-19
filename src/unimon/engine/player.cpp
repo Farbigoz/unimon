@@ -377,4 +377,24 @@ QVector<Value> Player::history(const QString &path, const TimeUs fromUs, const T
     return out;
 }
 
+bool Player::exportCsv(const QString &path, const CsvExportOptions &options, QString *error,
+                       const CsvProgress &progress) const
+{
+    if (!isOpen()) {
+        if (error) {
+            *error = QStringLiteral("файл архива не открыт");
+        }
+
+        return false;
+    }
+
+    const CsvExportResult result = exportCsvFile(m_registry, options, path, progress);
+
+    if (!result.ok && error) {
+        *error = result.cancelled ? QStringLiteral("экспорт отменён") : result.error;
+    }
+
+    return result.ok;
+}
+
 } // namespace um

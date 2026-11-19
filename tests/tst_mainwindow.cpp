@@ -9,6 +9,7 @@
 #include "testschema.h"
 
 #include "unimon/engine/engine.h"
+#include "unimon/app/exportdialog.h"
 #include "unimon/app/mainwindow.h"
 #include "unimon/io/serialsource.h"
 #include "unimon/app/markspanel.h"
@@ -38,6 +39,8 @@
 #include <QDockWidget>
 #include <QtTest>
 #include <QComboBox>
+#include <QMenu>
+#include <QRadioButton>
 #include <QPointer>
 #include <QTreeWidget>
 
@@ -1255,6 +1258,146 @@ private slots:
         /* Повторный вызов второго окна не создаёт. */
         action->trigger();
         QCOMPARE(w.findChildren<QDialog *>(QStringLiteral("shortcutsDialog")).size(), 1);
+    }
+
+    /* Экспорт в CSV: пункт меню, умолчания диалога, пункт в меню графика, запись файла. */
+    void exportToCsv()
+    {
+        um::MainWindow window;
+
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+        auto *tree = window.findChild<QTreeView *>(QStringLiteral("signalTree"));
+        QAction *action = window.findChild<QAction *>(QStringLiteral("exportCsvAction"));
+        const QString statePath = QStringLiteral("2A/CH/STATE");
+        const QString adcPath = QStringLiteral("2A/CH/ADC");
+
+        /* Пока захвата нет, выгружать нечего. */
+        QVERIFY(action);
+        QCOMPARE(action->shortcut(), QKeySequence(Qt::CTRL | Qt::Key_E));
+        QVERIFY(!action->isEnabled());
+
+        const quint16 port = freePort();
+        Module module(port);
+
+        window.engine()->startUdp(port);
+        QTRY_VERIFY_WITH_TIMEOUT((module.burst(1), signalByPath(tree->model(), adcPath).isValid()), 5000);
+        QVERIFY(action->isEnabled());
+
+        window.addToPlot({statePath, QStringLiteral("9Z/NO/SUCH"), adcPath});
+
+        /* Диалог модальный: смотрим его, когда он уже показан, и закрываем. */
+        struct Seen {
+            bool shown = false;
+            bool plot = false;
+            bool all = false;
+            bool cursorsEnabled = false;
+            bool treeEnabled = true;
+            QString mode;
+            QStringList paths;
+            um::CsvExportOptions options;
+        };
+
+        const auto inspect = [&window](Seen &seen, const std::function<void(um::ExportDialog *)> &adjust = nullptr) {
+            seen = Seen();
+            QTimer::singleShot(0, &window, [&seen, adjust] {
+                auto *dialog = qobject_cast<um::ExportDialog *>(QApplication::activeModalWidget());
+
+                if (!dialog) {
+                    return;
+                }
+
+                if (adjust) {
+                    adjust(dialog);
+                }
+
+                seen.shown = true;
+                seen.plot = dialog->findChild<QRadioButton *>(QStringLiteral("exportSignalsPlot"))->isChecked();
+                seen.all = dialog->findChild<QRadioButton *>(QStringLiteral("exportRangeAll"))->isChecked();
+                seen.cursorsEnabled = dialog->findChild<QRadioButton *>(QStringLiteral("exportRangeCursors"))->isEnabled();
+                seen.treeEnabled = dialog->findChild<QRadioButton *>(QStringLiteral("exportSignalsTree"))->isEnabled();
+                seen.mode = dialog->findChild<QLabel *>(QStringLiteral("exportTimeMode"))->text();
+                seen.paths = dialog->signalPaths();
+                seen.options = dialog->options();
+                dialog->reject();
+            });
+        };
+
+        /* Умолчания: найденные лучи текущего графика, весь захват; без курсоров участка X1–X2 нет. */
+        Seen seen;
+
+        inspect(seen);
+
+        action->trigger();
+        QVERIFY(seen.shown);
+        QVERIFY(seen.plot);
+        QCOMPARE(seen.paths, QStringList({statePath, adcPath}));
+        QVERIFY(seen.all);
+        QVERIFY(!seen.cursorsEnabled);
+        QVERIFY(!seen.treeEnabled);
+        QVERIFY(seen.mode.contains(QStringLiteral("устройств")));
+        QVERIFY(!seen.options.hasFrom() && !seen.options.hasTo());
+        QVERIFY(seen.options.form == um::CsvForm::Wide);
+        QCOMPARE(seen.options.separator, QChar(QLatin1Char(';')));
+        QCOMPARE(seen.options.decimal, QChar(QLatin1Char(',')));
+        QVERIFY(seen.options.bom);
+
+        /* С курсорами - участок X1–X2; режим времени - как на графике. Тот же диалог - из меню графика. */
+        um::WaveformView *view = window.currentPlot()->view();
+
+        view->placeCursorAt(0, 3000);
+        view->placeCursorAt(1, 1000);
+        view->setTimeMode(um::TimeMode::Pc);
+        tree->selectionModel()->select(signalByPath(tree->model(), adcPath), QItemSelectionModel::Select | QItemSelectionModel::Rows);
+
+        std::unique_ptr<QMenu> menu(view->createPlotMenu(QPoint(view->width() / 2, 10), false));
+        QAction *plotExport = menu->findChild<QAction *>(QStringLiteral("plotMenuExport"));
+
+        QVERIFY(plotExport && plotExport->isEnabled());
+        inspect(seen, [](um::ExportDialog *dialog) {
+            dialog->setRange(um::ExportDialog::Range::Cursors);
+            dialog->setScope(um::ExportDialog::Scope::Tree);
+        });
+        plotExport->trigger();
+        QVERIFY(seen.shown);
+        QVERIFY(seen.cursorsEnabled);
+        QVERIFY(seen.treeEnabled);
+        QCOMPARE(seen.paths, QStringList({adcPath}));
+        QCOMPARE(seen.options.from, um::TimeUs(1000));
+        QCOMPARE(seen.options.to, um::TimeUs(3000));
+        QVERIFY(seen.options.timeMode == um::TimeMode::Pc);
+        QVERIFY(seen.mode.contains(QStringLiteral("ПК")));
+
+        /* Запись идёт и на ходу захвата: выгружается принятое к этому моменту. */
+        QTemporaryDir dir;
+        const QString path = dir.filePath(QStringLiteral("опыт.csv"));
+        um::CsvExportOptions options;
+        QString error;
+
+        options.signalPaths = QStringList({statePath, adcPath});
+        QVERIFY(window.engine()->captureState() == um::Engine::CaptureState::Running);
+        QVERIFY2(window.exportCsvFile(path, options, &error), qPrintable(error));
+
+        QFile file(path);
+
+        QVERIFY(file.open(QIODevice::ReadOnly));
+
+        const QList<QByteArray> lines = file.readAll().split('\n');
+
+        QCOMPARE(lines.first(), QByteArray("\xEF\xBB\xBF" "time, s;2A/CH/STATE;2A/CH/ADC\r"));
+        QVERIFY(lines.size() >= 3);
+        QVERIFY(lines.at(1).endsWith(";recv;100\r"));
+        file.close();
+
+        /* Ошибка записи - текст для окна, файла нет. */
+        QVERIFY(!window.exportCsvFile(dir.filePath(QStringLiteral("нет/out.csv")), options, &error));
+        QVERIFY(!error.isEmpty());
+
+        window.engine()->stopUdp();
+        QVERIFY(action->isEnabled());
+        window.engine()->clearCapture();
+        QVERIFY(!action->isEnabled());
     }
 
     void marksAndAgentServerAreWiredIntoWindow()

@@ -1,7 +1,10 @@
 #include "unimon/agent/query.h"
 
+#include "unimon/core/csvexport.h"
 #include "unimon/core/trace.h"
 
+#include <QDir>
+#include <QFileInfo>
 #include <QHash>
 #include <QJsonValue>
 #include <QSet>
@@ -33,6 +36,7 @@ constexpr int kEnumDictLimit = 100;  // имён enum в list_signals
 constexpr int kManyValues = 64;      // с этого числа разных значений durations не даёт разбивку по значениям
 constexpr int kDistinctCap = 100000; // сколько разных значений учитывается в stats
 constexpr int kMaxSignals = 100;     // сигналов в одном запросе value_at и timeline
+constexpr int kMaxExportSignals = 2000; // сигналов в export_csv
 constexpr int kMaxMarks = 1000;
 constexpr int kMaxMarkText = 4000;
 
@@ -303,6 +307,33 @@ QJsonArray buildTools()
                     {QStringLiteral("from_us"), timeProp(QStringLiteral("Start of the interval, us."))},
                     {QStringLiteral("to_us"), timeProp(QStringLiteral("End of the interval, us."))},
                     {QStringLiteral("mark_id"), prop(QStringLiteral("integer"), QStringLiteral("Show the place of this mark."))}}));
+
+    tools.append(makeTool(
+        QStringLiteral("export_csv"),
+        QStringLiteral("Write the value history of signals to a CSV file on this computer (for pandas, Excel or your own scripts) "
+                       "instead of paging through changes/timeline. Forms: \"long\" - one row per value change, rows of all "
+                       "signals merged in time order: time, signal, value, unit[, raw]; \"wide\" - one row per moment when any "
+                       "of the signals changes, one column per signal (header \"path, unit\"), values held forward. The time "
+                       "column is seconds from the start of the capture with 6 decimals (exact us), device-time mode; "
+                       "time=wall/both adds the local wall-clock time \"YYYY-MM-DD hh:mm:ss.mmm\". Values are scaled physical "
+                       "numbers (no unit inside), enum names, texts (quoted when needed); raw=true adds the stored raw number. "
+                       "An unknown value (before the first sample, after a device restart until the first sample of the new run) "
+                       "is an empty cell; wide form never holds a value across a restart. With from_us the first row(s) give the "
+                       "state at from_us. The file is written completely or not at all. Returns rows (data rows without header). ")
+            + kFromTo,
+        QJsonObject{{QStringLiteral("signals"), arrayProp(QStringLiteral("Signal paths, in column order."), kMaxExportSignals)},
+                    {QStringLiteral("path"), prop(QStringLiteral("string"), QStringLiteral("Absolute path of the output file, must end with .csv; an existing file is replaced."))},
+                    {QStringLiteral("from_us"), timeProp(kWindowFrom)},
+                    {QStringLiteral("to_us"), timeProp(kWindowTo)},
+                    {QStringLiteral("form"), enumProp({QStringLiteral("long"), QStringLiteral("wide")}, QStringLiteral("Table form (default long)."))},
+                    {QStringLiteral("time"), enumProp({QStringLiteral("elapsed"), QStringLiteral("wall"), QStringLiteral("both")},
+                                                      QStringLiteral("Time columns: seconds from the capture start (default), wall-clock time, or both."))},
+                    {QStringLiteral("raw"), prop(QStringLiteral("boolean"), QStringLiteral("Also write the stored raw number (default false)."))},
+                    {QStringLiteral("separator"), enumProp({QStringLiteral(","), QStringLiteral(";"), QStringLiteral("tab")},
+                                                           QStringLiteral("Field separator (default \",\")."))},
+                    {QStringLiteral("decimal"), enumProp({QStringLiteral("."), QStringLiteral(",")}, QStringLiteral("Decimal mark (default \".\"); must differ from the separator."))},
+                    {QStringLiteral("bom"), prop(QStringLiteral("boolean"), QStringLiteral("Start the UTF-8 file with a byte order mark, for Excel (default false)."))}},
+        {QStringLiteral("signals"), QStringLiteral("path")}));
 
     return tools;
 }
@@ -1539,6 +1570,78 @@ QJsonObject show(const Context &c, const Args &a)
     return QJsonObject{{QStringLiteral("shown"), QJsonObject{{QStringLiteral("from_us"), from}, {QStringLiteral("to_us"), to}}}};
 }
 
+/* Значение аргумента-перечисления из списка допустимых; не задан - def. */
+QString choice(const Args &a, const QString &key, const QStringList &allowed, const QString &def)
+{
+    const QString v = a.string(key, def);
+
+    if (!allowed.contains(v)) {
+        fail(QStringLiteral("Argument '%1' must be one of: %2.").arg(key, allowed.join(QStringLiteral(", "))));
+    }
+
+    return v;
+}
+
+QJsonObject exportCsvTool(const Context &c, const Args &a)
+{
+    const QStringList paths = a.strings(QStringLiteral("signals"), kMaxExportSignals);
+    const QString path = a.string(QStringLiteral("path"));
+    const Window w = readWindow(a);
+    CsvExportOptions o;
+
+    /* Относительный путь лёг бы в рабочий каталог unimon, о котором агент ничего не знает. */
+    if (!QDir::isAbsolutePath(path)) {
+        fail(QStringLiteral("Argument 'path' must be an absolute file path, e.g. \"C:/work/capture.csv\"."));
+    }
+
+    /* Только файлы .csv: агент не должен переписывать чужие файлы под видом экспорта. */
+    if (!path.endsWith(QStringLiteral(".csv"), Qt::CaseInsensitive)) {
+        fail(QStringLiteral("Argument 'path' must end with .csv."));
+    }
+
+    if (QFileInfo(path).isDir()) {
+        fail(QStringLiteral("'%1' is a directory.").arg(path));
+    }
+
+    for (const QString &p : paths) {
+        c.signalId(p);
+    }
+
+    const QString form = choice(a, QStringLiteral("form"), {QStringLiteral("long"), QStringLiteral("wide")}, QStringLiteral("long"));
+    const QString time = choice(a, QStringLiteral("time"), {QStringLiteral("elapsed"), QStringLiteral("wall"), QStringLiteral("both")},
+                                QStringLiteral("elapsed"));
+    const QString sep = choice(a, QStringLiteral("separator"), {QStringLiteral(","), QStringLiteral(";"), QStringLiteral("tab")},
+                               QStringLiteral(","));
+    const QString dec = choice(a, QStringLiteral("decimal"), {QStringLiteral("."), QStringLiteral(",")}, QStringLiteral("."));
+
+    if (sep == dec) {
+        fail(QStringLiteral("Arguments 'separator' and 'decimal' must differ."));
+    }
+
+    o.signalPaths = paths;
+    o.from = (w.from <= kTimeMin) ? -CsvExportOptions::kUnbounded : w.from;
+    o.to = (w.to >= kTimeMax) ? CsvExportOptions::kUnbounded : w.to;
+    o.timeMode = TimeMode::Device;
+    o.form = (form == QLatin1String("wide")) ? CsvForm::Wide : CsvForm::Long;
+    o.time = (time == QLatin1String("wall")) ? CsvTime::Wall : (time == QLatin1String("both")) ? CsvTime::Both : CsvTime::Elapsed;
+    o.raw = a.boolean(QStringLiteral("raw"), false);
+    o.separator = (sep == QLatin1String("tab")) ? QChar(QLatin1Char('\t')) : sep.at(0);
+    o.decimal = dec.at(0);
+    o.bom = a.boolean(QStringLiteral("bom"), false);
+
+    const CsvExportResult r = exportCsvFile(c.registry, o, path);
+
+    if (!r.ok) {
+        fail(QStringLiteral("Export to '%1' failed: %2").arg(path, r.error));
+    }
+
+    return QJsonObject{{QStringLiteral("path"), QDir::toNativeSeparators(QFileInfo(path).absoluteFilePath())},
+                       {QStringLiteral("rows"), r.rows},
+                       {QStringLiteral("bytes"), QFileInfo(path).size()},
+                       {QStringLiteral("form"), form},
+                       {QStringLiteral("signals"), paths.size()}};
+}
+
 /* Допустимые имена аргументов инструмента - из его же описания. */
 void checkArgNames(const QString &tool, const QJsonObject &args)
 {
@@ -1641,6 +1744,10 @@ QJsonObject CaptureQuery::call(const QString &tool, const QJsonObject &args, QSt
 
         if (tool == QLatin1String("show")) {
             return show(c, a);
+        }
+
+        if (tool == QLatin1String("export_csv")) {
+            return exportCsvTool(c, a);
         }
 
         QStringList names;

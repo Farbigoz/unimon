@@ -35,6 +35,8 @@ add_library(unimon_core STATIC
     unimon/core/timeformat.h
     unimon/core/marks.cpp
     unimon/core/marks.h
+    unimon/core/csvexport.cpp
+    unimon/core/csvexport.h
 )
 target_link_libraries(unimon_core PUBLIC ${UNIMON_QT}::Core unimon_proto)
 set_target_properties(unimon_core PROPERTIES AUTOMOC ON)
@@ -105,6 +107,8 @@ endif()
 
 # ui: окна приложения. Отдельной библиотекой, чтобы их можно было поднять в тестах.
 add_library(unimon_ui STATIC
+    unimon/app/exportdialog.cpp
+    unimon/app/exportdialog.h
     unimon/app/icons.cpp
     unimon/app/icons.h
     unimon/app/mainwindow.cpp

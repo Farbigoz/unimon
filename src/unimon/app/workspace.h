@@ -39,6 +39,7 @@
  */
 
 #include "unimon/app/traceconfig.h"
+#include "unimon/core/csvexport.h"
 #include "unimon/core/timebase.h"
 #include "unimon/core/trace.h"
 
@@ -121,6 +122,23 @@ struct SourceChoice {
 bool operator==(const SourceChoice &a, const SourceChoice &b);
 
 /*
+ * Как выгружать в CSV (диалог "Экспорт в CSV"): запоминается между запусками.
+ * Что выгружать (сигналы и участок) не запоминается: по умолчанию это всегда
+ * лучи текущего графика за весь захват.
+ */
+struct ExportChoice {
+    CsvForm form = CsvForm::Wide;
+    CsvTime time = CsvTime::Elapsed;
+    bool raw = false;
+    QChar separator = QLatin1Char(';');
+    QChar decimal = QLatin1Char(',');
+    bool bom = true;
+    QString dir; // куда выгружали в последний раз
+};
+
+bool operator==(const ExportChoice &a, const ExportChoice &b);
+
+/*
  * Состояние программы между запусками: рабочее пространство последнего сеанса,
  * недавние файлы, последние каталоги, тема, выбор источников. Один файл JSON
  * в каталоге настроек.
@@ -132,8 +150,11 @@ bool operator==(const SourceChoice &a, const SourceChoice &b);
  *           "sources": { "udp": true, "port": 12345, "adapters": ["id"],
  *                        "serial": [ { "port": "COM3", "baud": 115200, "on": true } ],
  *                        "reconnect": false },
- *           "mcp": { "enabled": false, "port": 8765 } }
- * Ключи theme, sources, sources.reconnect и mcp необязательны: в старых файлах их нет.
+ *           "mcp": { "enabled": false, "port": 8765 },
+ *           "export": { "form": "wide", "time": "elapsed", "raw": false,  // form: "wide" | "long"
+ *                       "separator": ";", "decimal": ",", "bom": true, // time: "elapsed" | "wall" | "both"
+ *                       "dir": "..." } }
+ * Ключи theme, sources, sources.reconnect, mcp и export необязательны: в старых файлах их нет.
  */
 struct Session {
     Workspace workspace;
@@ -145,6 +166,7 @@ struct Session {
     SourceChoice sources;
     bool mcpEnabled = false;       // сервер MCP для агента был включён
     int mcpPort = 8765;            // порт сервера MCP на 127.0.0.1
+    ExportChoice exportChoice;     // как выгружали в CSV в последний раз
 
     /* Ставит path первым в недавних, убирает повтор, обрезает список до kMaxRecent. */
     void touchRecent(const QString &path);

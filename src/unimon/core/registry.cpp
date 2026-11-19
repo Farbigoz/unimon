@@ -269,21 +269,26 @@ double Registry::toNumber(const SignalInfo &signal, const qint64 value)
     return signal.scaled() ? number * signal.scale + signal.offset : number;
 }
 
-QString Registry::formatNumber(const SignalInfo &signal, const double number)
+int Registry::significantDigits(const SignalInfo &signal)
 {
     /*
      * Значащих цифр - сколько несёт сам сигнал: float - 7, double - 15, целое с
      * масштабом - по разрядности кода (с запасом в две цифры).
      */
-    int digits = 7;
-
     if (signal.kind == ValueKind::Float) {
-        digits = (signal.bitWidth == 32) ? 7 : 15;
-    } else if (signal.bitWidth > 0) {
-        digits = qBound(6, (signal.bitWidth * 30103 + 99999) / 100000 + 2, 15);
+        return (signal.bitWidth == 32) ? 7 : 15;
     }
 
-    return withUnit(QString::number(number, 'g', digits), signal);
+    if (signal.bitWidth > 0) {
+        return qBound(6, (signal.bitWidth * 30103 + 99999) / 100000 + 2, 15);
+    }
+
+    return 7;
+}
+
+QString Registry::formatNumber(const SignalInfo &signal, const double number)
+{
+    return withUnit(QString::number(number, 'g', significantDigits(signal)), signal);
 }
 
 QString Registry::formatValue(const SignalInfo &signal, const qint64 value)

@@ -367,6 +367,8 @@ QMenu *WaveformView::createPlotMenu(const QPoint &pos, const bool snap)
     menu->addSeparator();
     add(QStringLiteral("Скопировать ссылку на момент"), "plotMenuCopy",
         [time, signal] { QGuiApplication::clipboard()->setText(momentReference(time, signal)); });
+    add(QStringLiteral("Экспорт в CSV…\tCtrl+E"), "plotMenuExport", [this] { emit exportRequested(); })
+        ->setEnabled(m_registry->signalCount() > 0);
     menu->addSeparator();
     add(QStringLiteral("Убрать курсоры"), "plotMenuClearCursors", [this] { clearCursors(); })
         ->setEnabled(m_cursorSet[0] || m_cursorSet[1]);

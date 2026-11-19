@@ -2798,8 +2798,9 @@ private slots:
             QAction *interval = menu->findChild<QAction *>(QStringLiteral("plotMenuInterval"));
             QAction *copy = menu->findChild<QAction *>(QStringLiteral("plotMenuCopy"));
             QAction *clear = menu->findChild<QAction *>(QStringLiteral("plotMenuClearCursors"));
+            QAction *exportCsv = menu->findChild<QAction *>(QStringLiteral("plotMenuExport"));
 
-            QVERIFY(x1 && x2 && point && interval && copy && clear);
+            QVERIFY(x1 && x2 && point && interval && copy && clear && exportCsv);
             QVERIFY(!interval->isEnabled());
             QVERIFY(!clear->isEnabled());
 
@@ -2815,6 +2816,13 @@ private slots:
 
             QVERIFY2(reference.startsWith(QStringLiteral("момент 3.")), qPrintable(reference));
             QVERIFY2(reference.endsWith(QStringLiteral("сигнал T/G/U")), qPrintable(reference));
+
+            /* Экспорт в CSV просит окно программы показать диалог. */
+            QSignalSpy exportRequested(&view, &WaveformView::exportRequested);
+
+            QVERIFY(exportCsv->isEnabled());
+            exportCsv->trigger();
+            QCOMPARE(exportRequested.count(), 1);
         }
 
         {

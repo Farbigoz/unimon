@@ -307,9 +307,9 @@ public:
 
     /*
      * Меню правой кнопки по графику в точке pos: курсоры X1 и X2 сюда, метка-точка,
-     * метка-интервал между курсорами, ссылка на момент. Меню принадлежит вызвавшему.
-     * Действия названы: plotMenuX1, plotMenuX2, plotMenuPoint, plotMenuInterval,
-     * plotMenuCopy, plotMenuClearCursors.
+     * метка-интервал между курсорами, ссылка на момент, экспорт в CSV. Меню
+     * принадлежит вызвавшему. Действия названы: plotMenuX1, plotMenuX2, plotMenuPoint,
+     * plotMenuInterval, plotMenuCopy, plotMenuExport, plotMenuClearCursors.
      */
     QMenu *createPlotMenu(const QPoint &pos, bool snap);
 
@@ -336,6 +336,9 @@ signals:
 
     /* Изменился scaleText(): масштаб, ширина графика или вид подписей шкалы. */
     void scaleChanged(const QString &text);
+
+    /* Из меню графика попросили экспорт в CSV: диалог показывает окно программы. */
+    void exportRequested();
 
 protected:
     void paintEvent(QPaintEvent *event) override;

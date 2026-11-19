@@ -65,6 +65,12 @@ public:
     bool openCaptureFile(const QString &path, QString *error = nullptr);
     bool saveCaptureFile(const QString &path, QString *error = nullptr);
 
+    /*
+     * Экспорт в CSV (core/csvexport.h) с полосой хода и отменой; файл пишется целиком
+     * или не пишется. false при ошибке (текст в error) и при отмене (error пуст).
+     */
+    bool exportCsvFile(const QString &path, const CsvExportOptions &options, QString *error = nullptr);
+
     /* Захват или рабочее пространство - по расширению; об ошибке сообщает окном. */
     void openFile(const QString &path);
 
@@ -120,6 +126,7 @@ private:
     void askOpenCapture();
     bool askSaveCapture();
     void askClearCapture();
+    void askExportCsv();
     void askOpenWorkspace();
     void askSaveWorkspaceAs();
     void saveWorkspaceOrAsk();
@@ -138,6 +145,7 @@ private:
     QAction *m_openCapture = nullptr;
     QAction *m_saveCapture = nullptr;
     QAction *m_clearCapture = nullptr;
+    QAction *m_exportCsv = nullptr;
     QAction *m_themeLight = nullptr;
     QAction *m_themeDark = nullptr;
     SourcesPanel *m_sources = nullptr;

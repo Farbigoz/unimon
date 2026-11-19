@@ -215,6 +215,12 @@ public:
     /* Число с графика (см. toNumber) с единицей измерения сигнала. */
     static QString formatNumber(const SignalInfo &signal, double number);
 
+    /*
+     * Сколько значащих цифр показывать у числа сигнала (formatNumber): сколько
+     * несёт сам сигнал - float 7, double 15, целое - по разрядности кода с запасом.
+     */
+    static int significantDigits(const SignalInfo &signal);
+
 signals:
     void deviceAdded(int id);
     void groupAdded(int id);
