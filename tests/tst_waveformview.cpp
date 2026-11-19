@@ -112,6 +112,30 @@ void waitWithoutInput(const int ms)
 }
 
 /*
+ * Ожидание условия без событий ввода (как waitWithoutInput). Таймер виджета под
+ * нагрузкой (параллельная сборка) тикает реже обещанного, поэтому ждём результата,
+ * а не срока; срок - только предел, после которого проверка честно падает.
+ */
+template <typename Condition>
+bool waitWithoutInputUntil(Condition condition, const int timeoutMs = 10000)
+{
+    QElapsedTimer timer;
+
+    timer.start();
+
+    while (!condition()) {
+        if (timer.elapsed() > timeoutMs) {
+            return false;
+        }
+
+        QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+        QThread::msleep(2);
+    }
+
+    return true;
+}
+
+/*
  * Щит от настоящего ввода. События настоящей мыши и клавиатуры приходят виджету
  * как "спонтанные"; в тестах со щитом нажатия и движения шлются напрямую
  * (sendPress, sendMove, sendKey - не спонтанные), а спонтанные виджету не
@@ -2992,6 +3016,7 @@ private slots:
     {
         ClockedRegistry registry;
         WaveformView view(&registry);
+        InputShield shield(&view);
         QStringList paths;
 
         for (int i = 0; i < 30; i++) {
@@ -3011,10 +3036,9 @@ private slots:
         const int bottom = rows->geometry().bottom() - 4;
 
         /* Держим первый луч у нижнего края: список едет сам, пока указатель там. */
-        QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, QPoint(40, nameY(0)));
+        sendPress(view, QPoint(40, nameY(0)));
         sendMove(view, QPoint(40, bottom), Qt::LeftButton);
-        waitWithoutInput(300);
-        QVERIFY(rows->value() > 0);
+        QVERIFY(waitWithoutInputUntil([&] { return rows->value() > 0; }));
 
         /* Ушли от края: прокрутка встала. */
         sendMove(view, QPoint(40, 200), Qt::LeftButton);
@@ -3024,10 +3048,11 @@ private slots:
         waitWithoutInput(150);
         QCOMPARE(rows->value(), stopped);
 
-        /* Опустили там, куда доехали: луч ушёл дальше, чем было видно в начале. */
+        /* Опустили там, куда доехали (до конца списка): луч ушёл дальше, чем было видно в начале. */
         sendMove(view, QPoint(40, bottom), Qt::LeftButton);
-        waitWithoutInput(1500);
-        QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier, QPoint(40, bottom));
+        QVERIFY2(waitWithoutInputUntil([&] { return rows->value() == rows->maximum(); }),
+                 qPrintable(QStringLiteral("%1 of %2").arg(rows->value()).arg(rows->maximum())));
+        sendRelease(view, QPoint(40, bottom));
 
         const int row = view.tracePaths().indexOf(QStringLiteral("x/y/0"));
 
@@ -3035,15 +3060,14 @@ private slots:
         QCOMPARE(view.selectedTrace(), row);
 
         /* Вверх так же. */
-        QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, QPoint(40, 200));
+        sendPress(view, QPoint(40, 200));
 
         const int taken = view.selectedTrace();
         const QString path = view.tracePaths()[taken];
 
         sendMove(view, QPoint(40, kRuler + 2), Qt::LeftButton);
-        waitWithoutInput(1500);
-        QCOMPARE(rows->value(), 0);
-        QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier, QPoint(40, kRuler + 2));
+        QVERIFY2(waitWithoutInputUntil([&] { return rows->value() == 0; }), qPrintable(QString::number(rows->value())));
+        sendRelease(view, QPoint(40, kRuler + 2));
         QCOMPARE(view.tracePaths().indexOf(path), 0);
     }
 
@@ -3197,6 +3221,18 @@ private slots:
 
         view->setView(0, 7777777);
         check(QStringLiteral("7.78 с"));
+
+        /*
+         * Метрики шрифта после создания меняются: окно открылось на мониторе с другим
+         * масштабом, сменили шрифт. Ширина пересчитывается вслед за ними.
+         */
+        QFont bigger = label->font();
+
+        bigger.setPointSizeF(bigger.pointSizeF() * 2);
+        label->setFont(bigger);
+        check(QStringLiteral("7.78 с"));
+        QVERIFY(label->minimumWidth() >= label->fontMetrics().horizontalAdvance(QStringLiteral("500 мкс/дел · окно 99.9 мкс")));
+        label->setFont(QFont());
 
         const int minimum = label->minimumWidth();
 
