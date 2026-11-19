@@ -259,7 +259,7 @@ player->play();
 | Заголовок | Что в нём |
 |---|---|
 | `unimon/engine/stateview.h` | `StateView`, `Value`, `DeviceState`, `LinkState` |
-| `unimon/engine/monitor.h` | `Monitor`, `SourceKind` |
+| `unimon/engine/monitor.h` | `Monitor`, `SourceKind` (объявлен в `unimon/io/sourceset.h`, подключается вместе с `monitor.h`) |
 | `unimon/engine/player.h` | `Player` |
 | `unimon/io/hsrsource.h` | `NetAdapter` |
 | `unimon/core/marks.h` | `Mark`, `MarkAuthor` — для `Player::marks()` |

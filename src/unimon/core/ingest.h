@@ -60,13 +60,6 @@ public:
      */
     void reset(bool keepSchemas);
 
-    /*
-     * Сообщения схем, известных сейчас, в виде датаграмм с источником
-     * knownSchemaSource(): их вписывают в начало файла захвата. Время приёма в
-     * них не заполнено.
-     */
-    QVector<Datagram> knownSchemas() const;
-
 public slots:
     void onDatagrams(const QVector<um::Datagram> &batch);
 

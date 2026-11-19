@@ -201,7 +201,7 @@ build\bin\capture_bench.exe big.umrec
 | `proto` | Протокол `udiag`: описание, библиотека отправителя, пример | только стандартная библиотека |
 | `src/unimon/proto` | Разбор `udiag` и кадров HSR | только стандартная библиотека |
 | `src/unimon/core` | Часы устройств, история сигналов, реестр, конвейер приёма, метки | Qt Core |
-| `src/unimon/io` | Источники (UDP, HSR, COM-порт), файл захвата, запись архива | Qt Network, Qt SerialPort, Npcap во время работы |
+| `src/unimon/io` | Источники (UDP, HSR, COM-порт) и их общий поток ввода-вывода (`SourceSet`), файл захвата, запись архива | Qt Network, Qt SerialPort, Npcap во время работы |
 | `src/unimon/engine` | Захват unimon (`Engine`), библиотека для хоста: `Monitor`, `Player`, `StateView` | Qt Core |
 | `src/unimon/agent` | Доступ агента: инструменты и сервер MCP | Qt Network |
 | `src/unimon/app` | Окно приложения, рабочие пространства | Qt Widgets |

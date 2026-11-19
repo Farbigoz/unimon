@@ -1,9 +1,10 @@
 #pragma once
 
 /*
- * Связывает части приёма: источники и запись работают в потоке ввода-вывода,
- * разбор и реестр - в потоке интерфейса. Метку времени ПК датаграмма получает
- * ещё в потоке ввода-вывода, поэтому занятость интерфейса на время не влияет.
+ * Связывает части приёма: источники и запись работают в потоке ввода-вывода
+ * (SourceSet), разбор и реестр - в потоке интерфейса. Метку времени ПК датаграмма
+ * получает ещё в потоке ввода-вывода, поэтому занятость интерфейса на время не
+ * влияет.
  *
  * Здесь же живёт понятие захвата. Захват начинается, когда включается первый
  * источник: предыдущий захват стирается, время идёт с нуля. Когда выключается
@@ -19,16 +20,13 @@
 #include <QLockFile>
 #include <QObject>
 #include <QSet>
-#include <QThread>
 
 #include <memory>
 
 namespace um {
 
-class HsrSource;
-class Recorder;
 class SerialSource;
-class UdpSource;
+class SourceSet;
 
 class Engine : public QObject
 {
@@ -82,7 +80,7 @@ public:
     bool sourcesActive() const { return m_udpOn || !m_adapters.isEmpty() || !m_serials.isEmpty(); }
 
     /* Источник последовательных портов: тесты подставляют ему своё устройство вместо порта. */
-    SerialSource *serialSource() { return m_serial; }
+    SerialSource *serialSource();
 
     /*
      * В захвате есть принятые данные, которых нет в файле: новый захват или
@@ -128,14 +126,8 @@ signals:
     void captureChanged();
 
 private:
-    template <class F>
-    void io(F &&f);
-
-    TimeUs startRecording(QVector<Datagram> known);
-
-    /* Схемы, которые переживут начало нового захвата: их вписывают в начало его файла. */
-    QVector<Datagram> knownSchemas() const;
-    void beginCapture(TimeUs originMono);
+    TimeUs startRecording(QString *error);
+    void beginCapture(TimeUs originMono, const QString &recordError);
     void endCaptureIfIdle();
 
     void onLiveDatagrams(const QVector<um::Datagram> &batch);
@@ -154,11 +146,7 @@ private:
     QString m_marksPath;
     bool m_marksQuiet = false; // идёт загрузка меток: в файл их писать не надо
 
-    QThread m_ioThread;
-    UdpSource *m_udp;
-    HsrSource *m_hsr;
-    SerialSource *m_serial;
-    Recorder *m_recorder;
+    std::unique_ptr<SourceSet> m_sources;
 
     /* Что включено, по мнению потока интерфейса. */
     bool m_udpOn = false;

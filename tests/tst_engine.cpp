@@ -413,6 +413,57 @@ private slots:
         QVERIFY(reader.ingest()->totals().held >= 1);
     }
 
+    /*
+     * Схемы живых устройств, принятые до открытия файла, тоже забыты: захват после
+     * файла пишется без них - так же, как он виден на экране.
+     */
+    void liveSchemasBeforeOpenedFileAreNotWrittenToNewCapture()
+    {
+        QTemporaryDir dir;
+
+        QVERIFY(dir.isValid());
+
+        const QString first = dir.filePath(QStringLiteral("first.umrec"));
+        const QString second = dir.filePath(QStringLiteral("second.umrec"));
+        QString error;
+        Engine engine;
+        quint16 port = freePort();
+
+        QVERIFY(port != 0);
+
+        {
+            engine.startUdp(port);
+
+            Device device(port);
+
+            device.sendSchema();
+            device.sendData(1, 1);
+            QTRY_COMPARE(snapshot(*engine.registry(), QStringLiteral("3A/CH/STATE")).values, QVector<qint64>({1}));
+            engine.stopSources();
+            QVERIFY2(engine.saveCapture(first, &error), qPrintable(error));
+        }
+
+        QVERIFY2(engine.openCapture(first, &error), qPrintable(error));
+
+        port = freePort();
+        QVERIFY(port != 0);
+        engine.startUdp(port);
+
+        Device device(port);
+
+        device.sendData(2, 2);
+        QTRY_VERIFY(engine.ingest()->totals().held >= 1);
+        QCOMPARE(engine.registry()->deviceCount(), 0);
+        QVERIFY2(engine.saveCapture(second, &error), qPrintable(error));
+
+        Engine reader;
+
+        QVERIFY2(reader.openCapture(second, &error), qPrintable(error));
+        QCOMPARE(reader.registry()->deviceCount(), 0);
+        QCOMPARE(reader.registry()->signalCount(), 0);
+        QVERIFY(reader.ingest()->totals().held >= 1);
+    }
+
     void marksTravelWithCapture()
     {
         QTemporaryDir dir;

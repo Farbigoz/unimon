@@ -57,6 +57,8 @@ add_library(unimon_io STATIC
     unimon/io/recorder.h
     unimon/io/archivewriter.cpp
     unimon/io/archivewriter.h
+    unimon/io/sourceset.cpp
+    unimon/io/sourceset.h
 )
 target_link_libraries(unimon_io PUBLIC ${UNIMON_QT}::Core ${UNIMON_QT}::Network ${UNIMON_QT}::SerialPort unimon_core)
 if(WIN32)

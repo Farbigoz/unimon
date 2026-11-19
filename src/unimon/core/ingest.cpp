@@ -110,42 +110,6 @@ void Ingest::reset(const bool keepSchemas)
     }
 }
 
-QVector<Datagram> Ingest::knownSchemas() const
-{
-    /* Потолок сообщения с запасом до предела датаграммы: частей выходит немного. */
-    constexpr size_t kMaxMessage = 8192;
-
-    QVector<Datagram> out;
-    QByteArray buffer(static_cast<int>(kMaxMessage), '\0');
-
-    for (const auto &item : m_streams) {
-        const Stream &stream = item.second;
-
-        if (!stream.hasSchema || stream.schema.body.empty()) {
-            continue;
-        }
-
-        const QByteArray name = stream.name.toUtf8();
-        const udiag::schema_t schema = {nullptr, stream.schema.body.data(), stream.schema.body.size(),
-                                        stream.schema.hash};
-        const udiag::header_t header = {static_cast<uint16_t>(item.first & 0xFFFF), 0, 0};
-        const size_t parts = udiag::schema_parts(schema, name.constData(), kMaxMessage);
-
-        for (size_t part = 0; part < parts; part++) {
-            const size_t size = udiag::build_schema_message(reinterpret_cast<uint8_t *>(buffer.data()), kMaxMessage,
-                                                            schema, header, name.constData(), part);
-            Datagram d;
-
-            d.source = knownSchemaSource();
-            d.srcIp = static_cast<quint32>(item.first >> 16);
-            d.payload = buffer.left(static_cast<int>(size));
-            out.append(d);
-        }
-    }
-
-    return out;
-}
-
 constexpr int kTrimCheckDatagrams = 1024;
 
 void Ingest::onDatagrams(const QVector<um::Datagram> &batch)

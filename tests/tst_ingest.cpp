@@ -203,6 +203,22 @@ void announce(Sender &dev, const udiag::schema_t &schema, const char *name)
     }
 }
 
+/* Сообщения схемы так, как их ставит в начало файла запись (ArchiveWriter): с источником knownSchemaSource(). */
+QVector<Datagram> asKnownSchemas(const std::vector<Bytes> &messages, const quint32 srcIp)
+{
+    QVector<Datagram> out;
+
+    for (const Bytes &m : messages) {
+        Datagram d = testschema::datagram(m, 0);
+
+        d.source = knownSchemaSource();
+        d.srcIp = srcIp;
+        out.append(d);
+    }
+
+    return out;
+}
+
 /* Сообщение данных по произвольной схеме: fill(udiag::data_writer &) заполняет записи. */
 template <class Fill>
 void sendWith(Sender &dev, const udiag::schema_t &schema, Fill &&fill)
@@ -2064,53 +2080,20 @@ private slots:
 
     /* ---------- известные схемы ---------- */
 
-    void knownSchemasAreEmptyWithoutSchemas()
-    {
-        Registry registry;
-        Ingest ingest(&registry);
-        Sender dev(ingest);
-
-        QVERIFY(ingest.knownSchemas().isEmpty());
-
-        /* Данные и недособранная схема - ещё не схема. */
-        dev.sendChannel(1, 1, 5);
-        dev.deliver(schemaPart(dev, 0));
-        QVERIFY(ingest.knownSchemas().isEmpty());
-
-        for (size_t part = 1; part < dev.schemaParts(); part++) {
-            dev.deliver(schemaPart(dev, part));
-        }
-
-        QVERIFY(!ingest.knownSchemas().isEmpty());
-        registry.reset();
-        ingest.reset(false);
-        QVERIFY(ingest.knownSchemas().isEmpty());
-    }
-
     void knownSchemasRestoreDeviceInNewIngest()
     {
-        /* Схема исходно шла частями по 64 байта (testschema) и по 40 (Sender). */
+        /* Схема шла частями по 64 байта (testschema) и по 40 (Sender). */
         for (const size_t maxMessage : {size_t(64), size_t(40)}) {
-            Registry source;
-            Ingest sourceIngest(&source);
-            Sender dev(sourceIngest);
-
-            for (const Bytes &m : testschema::schemaMessages(dev.source, dev.seq, dev.timeUs, maxMessage)) {
-                dev.deliver(m);
-            }
+            uint16_t seq = 0;
+            const QVector<Datagram> known =
+                asKnownSchemas(testschema::schemaMessages(2, seq, 5000 * 1000, maxMessage), 0xC0A80002);
 
             QVERIFY(udiag::schema_parts(testschema::SCHEMA, "2A", maxMessage) > 1);
-            QCOMPARE(source.deviceCount(), 1);
-
-            const QVector<Datagram> known = sourceIngest.knownSchemas();
-
-            QVERIFY(!known.isEmpty());
+            QVERIFY(known.size() > 1);
 
             for (const Datagram &d : known) {
                 QVERIFY(isKnownSchema(d));
-                QCOMPARE(d.source, knownSchemaSource());
                 QCOMPARE(d.source, QStringLiteral("<schema>"));
-                QCOMPARE(d.srcIp, dev.srcIp);
             }
 
             /* Новый конвейер: схемы изучены, но устройства нет, и счётчики не тронуты. */
@@ -2126,9 +2109,6 @@ private slots:
             QCOMPARE(ingest.totals().held, quint64(0));
             QCOMPARE(ingest.totals().noSchema, quint64(0));
             QCOMPARE(ingest.totals().badSchema, quint64(0));
-
-            /* Схемы можно отдать дальше. */
-            QCOMPARE(ingest.knownSchemas().size(), known.size());
 
             /* Первое же сообщение данных заводит устройство под прежним именем и разбирается. */
             Sender same(ingest);
@@ -2152,18 +2132,11 @@ private slots:
 
     void knownSchemasCoverEveryStream()
     {
-        Registry source;
-        Ingest sourceIngest(&source);
-        Sender first(sourceIngest);
-        Sender second(sourceIngest);
+        uint16_t seq = 0;
+        QVector<Datagram> known =
+            asKnownSchemas(testschema::schemaMessages(2, seq, 5000 * 1000, Sender::kMaxMessage), 0xC0A80002);
 
-        second.source = 7;
-        first.sendSchema();
-        second.sendSchema();
-
-        const QVector<Datagram> known = sourceIngest.knownSchemas();
-
-        QVERIFY(known.size() >= 2);
+        known += asKnownSchemas(testschema::schemaMessages(7, seq, 5000 * 1000, Sender::kMaxMessage), 0xC0A80002);
 
         Registry registry;
         Ingest ingest(&registry);
@@ -2192,16 +2165,12 @@ private slots:
         dev.advance(10);
         dev.sendChannel(1, 1, 5);
 
-        const QVector<Datagram> own = ingest.knownSchemas();
-
-        /* Схема другой прошивки того же потока, как её отдал бы другой конвейер. */
-        Registry otherRegistry;
-        Ingest other(&otherRegistry);
-        Sender otherDev(other);
-
-        announce(otherDev, alt::SCHEMA, "2A");
-
-        const QVector<Datagram> foreign = other.knownSchemas();
+        /* Своя схема и схема другой прошивки того же потока - как в начале чужого файла. */
+        uint16_t seq = 0;
+        const QVector<Datagram> own =
+            asKnownSchemas(testschema::schemaMessages(dev.source, seq, dev.timeUs, Sender::kMaxMessage), dev.srcIp);
+        const QVector<Datagram> foreign =
+            asKnownSchemas(schemaMessagesOf(alt::SCHEMA, "2A", dev.source, seq, dev.timeUs), dev.srcIp);
 
         QVERIFY(!own.isEmpty());
         QVERIFY(!foreign.isEmpty());

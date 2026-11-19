@@ -5,9 +5,9 @@
  * модулей и запись архива.
  *
  * Один Monitor на процесс. Создаётся в потоке интерфейса хоста; внутри у него
- * два своих потока: в потоке ввода-вывода работают источники и запись архива,
- * в потоке разбора - конвейер приёма и реестр сигналов. Поэтому разбор не
- * мешает отрисовке хоста, а занятость хоста не влияет на метки времени.
+ * два своих потока: в потоке ввода-вывода работают источники и запись архива
+ * (SourceSet), в потоке разбора - конвейер приёма и реестр сигналов. Поэтому
+ * разбор не мешает отрисовке хоста, а занятость хоста не влияет на метки времени.
  *
  * Ось времени (TimeUs в Value, DeviceState, событиях) идёт от создания монитора;
  * её ноль по календарю - originWallMs().
@@ -23,22 +23,16 @@
 #include "unimon/core/datagram.h"
 #include "unimon/engine/stateview.h"
 #include "unimon/io/hsrsource.h"
+#include "unimon/io/sourceset.h"
 
 #include <QThread>
+
+#include <memory>
 
 namespace um {
 
 class AdapterWatcher;
-class ArchiveWriter;
-class SerialSource;
-class UdpSource;
 class MonitorCore;
-
-enum class SourceKind {
-    Udp,    // id - номер порта
-    Hsr,    // id - сетевая карта (NetAdapter::id)
-    Serial, // id - имя порта ("COM3")
-};
 
 class Monitor : public StateView
 {
@@ -150,21 +144,14 @@ private:
     friend class MonitorCore;
 
     template <class F>
-    void io(F &&f) const;
-
-    template <class F>
     void core(F &&f);
 
     void applyDelta(const Delta &delta) { apply(delta); }
     int addMarkImpl(qint64 startWallMs, qint64 endWallMs, bool interval, const QString &text, const QString &signal,
                     QString *error);
 
-    QThread m_ioThread;
+    std::unique_ptr<SourceSet> m_sources;
     QThread m_coreThread;
-    UdpSource *m_udp;
-    HsrSource *m_hsr;
-    SerialSource *m_serial;
-    ArchiveWriter *m_archive;
     MonitorCore *m_core;
     AdapterWatcher *m_adapterWatcher = nullptr;
     AdapterWatcher *m_portWatcher = nullptr;
@@ -173,5 +160,3 @@ private:
 };
 
 } // namespace um
-
-Q_DECLARE_METATYPE(um::SourceKind)

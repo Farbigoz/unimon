@@ -1,8 +1,9 @@
 #include "unimon/engine/engine.h"
 
+#include "unimon/io/archivewriter.h"
 #include "unimon/io/hsrsource.h"
-#include "unimon/io/recorder.h"
 #include "unimon/io/serialsource.h"
+#include "unimon/io/sourceset.h"
 #include "unimon/io/udpsource.h"
 
 #include <QCoreApplication>
@@ -114,70 +115,41 @@ bool copyFile(const QString &from, const QString &to, qint64 limit, QString &err
 Engine::Engine(QObject *parent)
     : QObject(parent),
       m_ingest(&m_registry),
-      m_udp(new UdpSource),
-      m_hsr(new HsrSource),
-      m_serial(new SerialSource),
-      m_recorder(new Recorder),
+      m_sources(new SourceSet),
       m_tempPath(makeTempPath())
 {
     connect(&m_marks, &MarkStore::changed, this, &Engine::onMarksChanged);
 
-    registerDatagramTypes();
     removeStaleTempFiles();
 
     m_tempLock = std::make_unique<QLockFile>(lockPath(m_tempPath));
     m_tempLock->setStaleLockTime(0);
     m_tempLock->tryLock(0);
 
-    m_ioThread.setObjectName(QStringLiteral("unimon-io"));
+    /* Пачка приходит сюда уже записанной во временный файл. */
+    connect(m_sources.get(), &SourceSet::datagrams, this, &Engine::onLiveDatagrams);
 
-    for (QObject *o : {static_cast<QObject *>(m_udp), static_cast<QObject *>(m_hsr), static_cast<QObject *>(m_serial),
-                       static_cast<QObject *>(m_recorder)}) {
-        o->moveToThread(&m_ioThread);
-        connect(&m_ioThread, &QThread::finished, o, &QObject::deleteLater);
-    }
-
-    /* Запись стоит в потоке источников и получает датаграммы раньше разбора. */
-    connect(m_udp, &UdpSource::datagrams, m_recorder, &Recorder::write);
-    connect(m_hsr, &HsrSource::datagrams, m_recorder, &Recorder::write);
-    connect(m_serial, &SerialSource::datagrams, m_recorder, &Recorder::write);
-    connect(m_udp, &UdpSource::datagrams, this, &Engine::onLiveDatagrams);
-    connect(m_hsr, &HsrSource::datagrams, this, &Engine::onLiveDatagrams);
-    connect(m_serial, &SerialSource::datagrams, this, &Engine::onLiveDatagrams);
-
-    connect(m_udp, &UdpSource::stateChanged, this, &Engine::udpStateChanged);
-    connect(m_hsr, &HsrSource::adapterStateChanged, this, &Engine::adapterStateChanged);
-    connect(m_hsr, &HsrSource::adapterStateChanged, this, &Engine::onAdapterState);
-    connect(m_serial, &SerialSource::portStateChanged, this, &Engine::serialStateChanged);
-    connect(m_serial, &SerialSource::portStateChanged, this, &Engine::onSerialState);
-    connect(m_serial, &SerialSource::portStats, this, &Engine::serialStats);
-    connect(m_recorder, &Recorder::stateChanged, this, &Engine::onRecorderState);
-
-    m_ioThread.start();
+    connect(m_sources.get(), &SourceSet::udpStateChanged, this, &Engine::udpStateChanged);
+    connect(m_sources.get(), &SourceSet::adapterStateChanged, this, &Engine::adapterStateChanged);
+    connect(m_sources.get(), &SourceSet::adapterStateChanged, this, &Engine::onAdapterState);
+    connect(m_sources.get(), &SourceSet::serialStateChanged, this, &Engine::serialStateChanged);
+    connect(m_sources.get(), &SourceSet::serialStateChanged, this, &Engine::onSerialState);
+    connect(m_sources.get(), &SourceSet::serialStats, this, &Engine::serialStats);
+    connect(m_sources->writer(), &ArchiveWriter::stateChanged, this, &Engine::onRecorderState);
 }
 
 Engine::~Engine()
 {
-    /* Сокеты, захват и файл закрываются в своём потоке; дожидаемся этого. */
-    io([this] {
-        m_udp->stop();
-        m_hsr->closeAll();
-        m_serial->closeAll();
-        m_recorder->stop();
-    });
-
-    m_ioThread.quit();
-    m_ioThread.wait();
+    /* Источники и временный файл закрываются в потоке ввода-вывода; после этого файл можно стереть. */
+    m_sources.reset();
 
     QFile::remove(m_tempPath);
     m_tempLock->unlock();
 }
 
-/* Выполняет f в потоке ввода-вывода и дожидается конца. */
-template <class F>
-void Engine::io(F &&f)
+SerialSource *Engine::serialSource()
 {
-    QMetaObject::invokeMethod(m_recorder, std::forward<F>(f), Qt::BlockingQueuedConnection);
+    return m_sources->serial();
 }
 
 /*
@@ -185,34 +157,20 @@ void Engine::io(F &&f)
  * ставят метки в этом потоке, поэтому всё прочитанное раньше получило метку
  * меньше начала, а всё прочитанное позже попадёт и в файл, и в разбор.
  *
- * known - схемы, известные до начала захвата: в файле они встают первыми, с
- * временем его начала. Устройство может прислать схему нескоро, а без неё
- * открытый потом файл не разобрался бы.
+ * Схемы, известные до начала захвата, запись сама ставит в начало файла, с
+ * временем его начала: устройство может прислать схему нескоро, а без неё
+ * открытый потом файл не разобрался бы. Текст в error, если файл не открылся.
  */
-TimeUs Engine::startRecording(QVector<Datagram> known)
+TimeUs Engine::startRecording(QString *error)
 {
     const TimeUs origin = monoNowUs();
 
-    m_recorder->start(m_tempPath, origin);
-
-    if (!known.isEmpty()) {
-        for (Datagram &d : known) {
-            d.pcUs = origin;
-        }
-
-        m_recorder->write(known);
-    }
+    m_sources->writer()->open(m_tempPath, origin, error);
 
     return origin;
 }
 
-QVector<Datagram> Engine::knownSchemas() const
-{
-    /* Схемы из открытого файла новый захват не переживают, см. beginCapture. */
-    return (m_state != CaptureState::File) ? m_ingest.knownSchemas() : QVector<Datagram>();
-}
-
-void Engine::beginCapture(const TimeUs originMono)
+void Engine::beginCapture(const TimeUs originMono, const QString &recordError)
 {
     /* Схемы из открытого файла к живым устройствам отношения не имеют. */
     const bool keepSchemas = (m_state != CaptureState::File);
@@ -227,7 +185,7 @@ void Engine::beginCapture(const TimeUs originMono)
     m_registry.setOriginWallMs(m_startWallMs);
     m_saved = false;
     m_capturePath.clear();
-    m_recordError.clear();
+    m_recordError = recordError;
     m_captureNote.clear();
     m_marksPath.clear();
     m_marks.clear();
@@ -243,7 +201,7 @@ void Engine::endCaptureIfIdle()
         return;
     }
 
-    io([this] { m_recorder->stop(); });
+    m_sources->io([this] { m_sources->writer()->close(); });
 
     /* Датаграммы, которые ещё в очереди к этому потоку, получили метку раньше: за "сейчас" они не выйдут. */
     m_registry.stopClock(monoNowUs() - m_origin);
@@ -255,23 +213,23 @@ void Engine::endCaptureIfIdle()
 void Engine::startUdp(const quint16 port)
 {
     const bool first = !sourcesActive();
-    const QVector<Datagram> known = first ? knownSchemas() : QVector<Datagram>();
     bool ok = false;
     TimeUs origin = 0;
+    QString recordError;
 
-    io([&] {
-        m_udp->start(port);
-        ok = m_udp->isListening();
+    m_sources->io([&] {
+        m_sources->udp()->start(port);
+        ok = m_sources->udp()->isListening();
 
         if (ok && first) {
-            origin = startRecording(known);
+            origin = startRecording(&recordError);
         }
     });
 
     m_udpOn = ok;
 
     if (ok && first) {
-        beginCapture(origin);
+        beginCapture(origin, recordError);
     } else {
         endCaptureIfIdle();
     }
@@ -279,7 +237,7 @@ void Engine::startUdp(const quint16 port)
 
 void Engine::stopUdp()
 {
-    io([this] { m_udp->stop(); });
+    m_sources->io([this] { m_sources->udp()->stop(); });
 
     m_udpOn = false;
     endCaptureIfIdle();
@@ -287,22 +245,22 @@ void Engine::stopUdp()
 
 void Engine::setHsrPort(const quint16 port)
 {
-    io([this, port] { m_hsr->setPort(port); });
+    m_sources->io([this, port] { m_sources->hsr()->setPort(port); });
 }
 
 void Engine::openAdapter(const QString &id, const QString &description)
 {
     const bool first = !sourcesActive();
-    const QVector<Datagram> known = first ? knownSchemas() : QVector<Datagram>();
     bool ok = false;
     TimeUs origin = 0;
+    QString recordError;
 
-    io([&] {
-        m_hsr->openAdapter(id, description);
-        ok = m_hsr->isOpen(id);
+    m_sources->io([&] {
+        m_sources->hsr()->openAdapter(id, description);
+        ok = m_sources->hsr()->isOpen(id);
 
         if (ok && first) {
-            origin = startRecording(known);
+            origin = startRecording(&recordError);
         }
     });
 
@@ -313,13 +271,13 @@ void Engine::openAdapter(const QString &id, const QString &description)
     m_adapters.insert(id);
 
     if (first) {
-        beginCapture(origin);
+        beginCapture(origin, recordError);
     }
 }
 
 void Engine::closeAdapter(const QString &id)
 {
-    io([this, id] { m_hsr->closeAdapter(id); });
+    m_sources->io([this, id] { m_sources->hsr()->closeAdapter(id); });
 
     m_adapters.remove(id);
     endCaptureIfIdle();
@@ -328,16 +286,16 @@ void Engine::closeAdapter(const QString &id)
 void Engine::openSerial(const QString &port, const int baud)
 {
     const bool first = !sourcesActive();
-    const QVector<Datagram> known = first ? knownSchemas() : QVector<Datagram>();
     bool ok = false;
     TimeUs origin = 0;
+    QString recordError;
 
-    io([&] {
-        m_serial->openPort(port, baud);
-        ok = m_serial->isOpen(port);
+    m_sources->io([&] {
+        m_sources->serial()->openPort(port, baud);
+        ok = m_sources->serial()->isOpen(port);
 
         if (ok && first) {
-            origin = startRecording(known);
+            origin = startRecording(&recordError);
         }
     });
 
@@ -353,13 +311,13 @@ void Engine::openSerial(const QString &port, const int baud)
     m_serials.insert(port);
 
     if (first) {
-        beginCapture(origin);
+        beginCapture(origin, recordError);
     }
 }
 
 void Engine::closeSerial(const QString &port)
 {
-    io([this, port] { m_serial->closePort(port); });
+    m_sources->io([this, port] { m_sources->serial()->closePort(port); });
 
     m_serials.remove(port);
     endCaptureIfIdle();
@@ -367,10 +325,10 @@ void Engine::closeSerial(const QString &port)
 
 void Engine::stopSources()
 {
-    io([this] {
-        m_udp->stop();
-        m_hsr->closeAll();
-        m_serial->closeAll();
+    m_sources->io([this] {
+        m_sources->udp()->stop();
+        m_sources->hsr()->closeAll();
+        m_sources->serial()->closeAll();
     });
 
     m_udpOn = false;
@@ -382,11 +340,11 @@ void Engine::stopSources()
 void Engine::clearCapture()
 {
     if (m_state == CaptureState::Running) {
-        const QVector<Datagram> known = knownSchemas();
         TimeUs origin = 0;
+        QString recordError;
 
-        io([&] { origin = startRecording(known); });
-        beginCapture(origin);
+        m_sources->io([&] { origin = startRecording(&recordError); });
+        beginCapture(origin, recordError);
 
         return;
     }
@@ -424,6 +382,12 @@ bool Engine::openCapture(const QString &path, QString *error)
     if (!loadCaptureFile(path, &m_registry, &m_ingest, &info, error)) {
         return false;
     }
+
+    /*
+     * Разбор прогнал файл с чистого листа и схем живых устройств больше не знает.
+     * Запись забывает их тоже: следующий захват начнётся с тем, что видно на экране.
+     */
+    m_sources->io([this] { m_sources->writer()->forgetSchemas(); });
 
     m_startWallMs = info.startWallMs;
     m_capturePath = path;
@@ -509,7 +473,7 @@ bool Engine::saveCapture(const QString &path, QString *error)
         qint64 limit = -1;
 
         if (m_state == CaptureState::Running) {
-            io([&] { limit = m_recorder->position(); });
+            m_sources->io([&] { limit = m_sources->writer()->size(); });
         }
 
         ok = copyFile(source, path, limit, text);
@@ -575,7 +539,7 @@ void Engine::onAdapterState(const QString &id, const bool open, const QString &e
 
     bool stillOpen = false;
 
-    io([&] { stillOpen = m_hsr->isOpen(id); });
+    m_sources->io([&] { stillOpen = m_sources->hsr()->isOpen(id); });
 
     if (!stillOpen) {
         m_adapters.remove(id);
@@ -594,7 +558,7 @@ void Engine::onSerialState(const QString &port, const bool open, const QString &
 
     bool stillOpen = false;
 
-    io([&] { stillOpen = m_serial->isOpen(port); });
+    m_sources->io([&] { stillOpen = m_sources->serial()->isOpen(port); });
 
     if (!stillOpen) {
         m_serials.remove(port);
@@ -611,7 +575,7 @@ void Engine::onRecorderState(const bool, const QString &, const QString &error)
     /* Сообщение могло относиться к прежней записи, уже заменённой новой. */
     bool recording = false;
 
-    io([&] { recording = m_recorder->isRecording(); });
+    m_sources->io([&] { recording = m_sources->writer()->isRecording(); });
 
     if (!recording) {
         m_recordError = error;
