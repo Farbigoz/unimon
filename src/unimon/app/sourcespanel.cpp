@@ -151,6 +151,13 @@ SourcesPanel::SourcesPanel(Engine *engine, QWidget *parent) : QWidget(parent), m
     boxLayout->addWidget(m_ports, 1);
     layout->addWidget(box, 1);
 
+    /* Не выбор источника, а поведение при отказе: меняется и на ходу. */
+    m_reconnect = new QCheckBox(QStringLiteral("Переподключать пропавшие источники"));
+    m_reconnect->setObjectName(QStringLiteral("autoReconnect"));
+    m_reconnect->setToolTip(QStringLiteral("COM-порт или сетевая карта, пропавшие во время приёма (выдернули переходник),\n"
+                                           "открываются снова, как только вернутся; захват при этом не останавливается"));
+    layout->addWidget(m_reconnect);
+
     connect(m_start, &QAction::triggered, this, &SourcesPanel::start);
     connect(m_stop, &QAction::triggered, this, &SourcesPanel::stop);
 
@@ -158,10 +165,13 @@ SourcesPanel::SourcesPanel(Engine *engine, QWidget *parent) : QWidget(parent), m
             [this](const int port) { m_engine->setHsrPort(static_cast<quint16>(port)); });
     connect(m_udp, &QCheckBox::toggled, this, &SourcesPanel::onSelectionChanged);
     connect(m_adapters, &QListWidget::itemChanged, this, &SourcesPanel::onSelectionChanged);
+    connect(m_reconnect, &QCheckBox::toggled, this, [this](const bool on) { m_engine->setAutoReconnect(on); });
 
     connect(engine, &Engine::udpStateChanged, this, &SourcesPanel::onUdpState);
     connect(engine, &Engine::adapterStateChanged, this, &SourcesPanel::onAdapterState);
     connect(engine, &Engine::serialStateChanged, this, &SourcesPanel::onSerialState);
+    connect(engine, &Engine::adapterWaiting, this, &SourcesPanel::onAdapterWaiting);
+    connect(engine, &Engine::serialWaiting, this, &SourcesPanel::onSerialWaiting);
     connect(engine, &Engine::serialStats, this, &SourcesPanel::onSerialStats);
     connect(m_ports, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem *item) {
         const QString port = item->data(0, Qt::UserRole).toString();
@@ -176,6 +186,7 @@ SourcesPanel::SourcesPanel(Engine *engine, QWidget *parent) : QWidget(parent), m
     connect(engine, &Engine::captureChanged, this, &SourcesPanel::updateControls);
 
     m_engine->setHsrPort(kDefaultPort);
+    m_engine->setAutoReconnect(m_reconnect->isChecked());
 
     /* Первое заполнение синхронное, чтобы карты были видны сразу; дальше список ведёт наблюдатель. */
     QString error;
@@ -203,6 +214,7 @@ SourceChoice SourcesPanel::choice() const
 
     result.udp = m_udp->isChecked();
     result.port = m_port->value();
+    result.reconnect = m_reconnect->isChecked();
 
     for (int i = 0; i < m_adapters->count(); i++) {
         if (m_adapters->item(i)->checkState() == Qt::Checked) {
@@ -230,6 +242,7 @@ void SourcesPanel::setChoice(const SourceChoice &choice)
 {
     m_udp->setChecked(choice.udp);
     m_port->setValue(qBound(1, choice.port, 65535));
+    m_reconnect->setChecked(choice.reconnect);
     m_absent.clear();
 
     const QSignalBlocker blocker(m_adapters);
@@ -379,16 +392,25 @@ void SourcesPanel::applyPorts(const QVector<NetAdapter> &ports, const QString &e
     m_havePorts = true;
     m_knownPorts = ports;
 
-    /* Отметка и скорость пропавшего порта остаются в m_serial: вернётся - будет как был. */
+    /*
+     * Отметка и скорость пропавшего порта остаются в m_serial: вернётся - будет как был.
+     * Принимавший порт закрывается или, с переподключением, ждёт возвращения.
+     */
     QStringList gone;
     const QStringList running = m_serialRunning.keys();
 
     for (const QString &port : running) {
         if (!hasAdapter(ports, port)) {
-            m_engine->closeSerial(port);
+            const bool waiting = m_engine->serialGone(port);
+
             m_serialRunning.remove(port);
             m_serialStats.remove(port);
-            gone.append(port);
+
+            if (waiting) {
+                onSerialWaiting(port);
+            } else {
+                gone.append(port);
+            }
         }
     }
 
@@ -481,8 +503,10 @@ void SourcesPanel::stop()
 
     m_problems.clear();
     m_running.clear();
+    m_adaptersWaiting.clear();
     m_serialRunning.clear();
     m_serialStats.clear();
+    m_serialWaiting.clear();
     m_udpListening = false;
     updateControls();
 }
@@ -566,11 +590,14 @@ void SourcesPanel::applyAdapters(const QVector<NetAdapter> &adapters, const QStr
             m_absent.append(marked[i]);
         }
 
-        /* Об отключении сообщаем, только если карта действительно принимала. */
+        /* Об отключении сообщаем, только если карта действительно принимала. С переподключением она ждёт. */
         if (m_running.contains(marked[i])) {
-            m_engine->closeAdapter(marked[i]);
-            m_running.remove(marked[i]);
-            gone.append(markedNames[i]);
+            if (m_engine->adapterGone(marked[i])) {
+                onAdapterWaiting(marked[i]);
+            } else {
+                m_running.remove(marked[i]);
+                gone.append(markedNames[i]);
+            }
         }
     }
 
@@ -596,8 +623,11 @@ void SourcesPanel::onUdpState(const bool listening, const quint16 port, const QS
 
 void SourcesPanel::onAdapterState(const QString &id, const bool open, const QString &error)
 {
+    /* Вернулась или закрыта: ждать больше нечего. */
+    const QString waitingName = m_adaptersWaiting.take(id);
+
     if (open) {
-        m_running.insert(id, adapterName(id));
+        m_running.insert(id, waitingName.isEmpty() ? adapterName(id) : waitingName);
     } else {
         m_running.remove(id);
     }
@@ -608,6 +638,8 @@ void SourcesPanel::onAdapterState(const QString &id, const bool open, const QStr
 
 void SourcesPanel::onSerialState(const QString &port, const bool open, const QString &error)
 {
+    m_serialWaiting.removeAll(port);
+
     if (open) {
         m_serialRunning.insert(port, portBaud(port));
     } else {
@@ -621,6 +653,27 @@ void SourcesPanel::onSerialState(const QString &port, const bool open, const QSt
 
     setProblem(serialSourceLabel(port),
                (error.isEmpty() || reported) ? QString() : QStringLiteral("%1: %2").arg(port, error));
+    updateControls();
+}
+
+void SourcesPanel::onAdapterWaiting(const QString &id)
+{
+    /* Имя - то, с которым карта принимала: в списке её сейчас может и не быть. */
+    m_adaptersWaiting.insert(id, m_running.value(id, m_adaptersWaiting.value(id, adapterName(id))));
+    m_running.remove(id);
+    setProblem(id, QString());
+    updateControls();
+}
+
+void SourcesPanel::onSerialWaiting(const QString &port)
+{
+    if (!m_serialWaiting.contains(port)) {
+        m_serialWaiting.append(port);
+    }
+
+    m_serialRunning.remove(port);
+    m_serialStats.remove(port);
+    setProblem(serialSourceLabel(port), QString());
     updateControls();
 }
 
@@ -693,6 +746,17 @@ void SourcesPanel::updateStatus()
         }
     }
 
+    /* Порт или карта пропали, а захват идёт: они откроются снова, как только вернутся. */
+    QStringList waiting;
+
+    for (const QString &name : std::as_const(m_adaptersWaiting)) {
+        waiting.append(QStringLiteral("%1: ждёт переподключения").arg(name));
+    }
+
+    for (const QString &port : std::as_const(m_serialWaiting)) {
+        waiting.append(QStringLiteral("%1: ждёт переподключения").arg(port));
+    }
+
     /* Ошибка списка карт - состояние самой системы (например, нет Npcap), а не итог попытки старта. */
     const QString listError =
         m_knownError.isEmpty() ? QString() : QStringLiteral("Захват с карт недоступен: %1").arg(m_knownError);
@@ -701,8 +765,15 @@ void SourcesPanel::updateStatus()
 
     if (m_engine->sourcesActive() || !running.isEmpty()) {
         /* Источник мог ответить не сразу: тогда он ещё не назван. */
-        parts.append(running.isEmpty() ? QStringLiteral("Приём: запуск…")
-                                       : QStringLiteral("Приём: ") + running.join(QStringLiteral(", ")));
+        if (!running.isEmpty()) {
+            parts.append(QStringLiteral("Приём: ") + running.join(QStringLiteral(", ")));
+        } else if (!waiting.isEmpty()) {
+            parts.append(QStringLiteral("Приём: все источники ждут переподключения"));
+        } else {
+            parts.append(QStringLiteral("Приём: запуск…"));
+        }
+
+        parts.append(waiting);
         parts.append(serialNotes);
         parts.append(problems);
     } else if (!problems.isEmpty()) {

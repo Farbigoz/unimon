@@ -113,6 +113,9 @@ struct SourceChoice {
      * каждого порта своя: на разных портах висят разные устройства.
      */
     QVector<SerialChoice> serial;
+
+    /* Переподключать пропавшие COM-порты и сетевые карты, а не останавливать их приём. */
+    bool reconnect = false;
 };
 
 bool operator==(const SourceChoice &a, const SourceChoice &b);
@@ -127,9 +130,10 @@ bool operator==(const SourceChoice &a, const SourceChoice &b);
  *           "workspaceDir": "...",
  *           "theme": "dark",                                  // "dark" | "light"
  *           "sources": { "udp": true, "port": 12345, "adapters": ["id"],
- *                        "serial": [ { "port": "COM3", "baud": 115200, "on": true } ] },
+ *                        "serial": [ { "port": "COM3", "baud": 115200, "on": true } ],
+ *                        "reconnect": false },
  *           "mcp": { "enabled": false, "port": 8765 } }
- * Ключи theme, sources и mcp необязательны: в старых файлах их нет.
+ * Ключи theme, sources, sources.reconnect и mcp необязательны: в старых файлах их нет.
  */
 struct Session {
     Workspace workspace;

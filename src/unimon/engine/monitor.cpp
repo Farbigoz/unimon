@@ -231,6 +231,7 @@ Monitor::Monitor(QObject *parent) : StateView(parent), m_sources(new SourceSet)
     connect(m_sources.get(), &SourceSet::datagrams, m_core, &MonitorCore::onDatagrams);
 
     connect(m_sources.get(), &SourceSet::sourceStateChanged, this, &Monitor::sourceStateChanged);
+    connect(m_sources.get(), &SourceSet::sourceWaiting, this, &Monitor::sourceWaiting);
     connect(m_sources.get(), &SourceSet::serialStats, this, &Monitor::serialStats);
     connect(m_sources->writer(), &ArchiveWriter::stateChanged, this,
             [this](const bool recording, const QString &path, const QString &error) {
@@ -304,6 +305,21 @@ void Monitor::closeSerial(const QString &port)
 void Monitor::closeAllSources()
 {
     m_sources->closeAll();
+}
+
+void Monitor::setAutoReconnect(const bool on)
+{
+    m_sources->setAutoReconnect(on);
+}
+
+bool Monitor::autoReconnect() const
+{
+    return m_sources->autoReconnect();
+}
+
+SerialSource *Monitor::serialSource() const
+{
+    return m_sources->serial();
 }
 
 void Monitor::feed(const QByteArray &payload, const quint32 srcIp, const quint16 srcPort, const quint16 dstPort,

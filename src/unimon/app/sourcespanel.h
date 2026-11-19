@@ -8,6 +8,10 @@
  * верхнюю панель и в меню "Захват". Пока приём
  * идёт, выбор и порт заблокированы. Списки карт и портов обновляются сами: за
  * ними следят AdapterWatcher в своих потоках.
+ *
+ * Флажок "Переподключать пропавшие источники" - не выбор источника: он меняется и
+ * на ходу. С ним порт или карта, пропавшие во время приёма, ждут возвращения, а
+ * захват идёт дальше.
  */
 
 #include "unimon/app/workspace.h"
@@ -85,6 +89,8 @@ private:
     void onUdpState(bool listening, quint16 port, const QString &error);
     void onAdapterState(const QString &id, bool open, const QString &error);
     void onSerialState(const QString &port, bool open, const QString &error);
+    void onAdapterWaiting(const QString &id);
+    void onSerialWaiting(const QString &port);
     void onSerialStats(const QString &port, quint64 bytes, quint64 messages, quint64 badFrames);
 
     void rebuildPorts();
@@ -108,11 +114,13 @@ private:
     QCheckBox *m_udp;
     QSpinBox *m_port;
     QListWidget *m_adapters;
+    QCheckBox *m_reconnect;
 
     /* Что реально принимает, по сообщениям источников. */
     bool m_udpListening = false;
     quint16 m_udpPort = 0;
     QMap<QString, QString> m_running; // id карты -> имя
+    QMap<QString, QString> m_adaptersWaiting; // id карты -> имя; ждут переподключения
     QMap<QString, QString> m_problems; // ключ -> текст; до следующего старта или остановки
 
     AdapterWatcher *m_watcher = nullptr;
@@ -136,6 +144,7 @@ private:
     QMap<QString, SerialChoice> m_serial;
     QMap<QString, int> m_serialRunning;     // порт -> скорость, с которой он принимает
     QMap<QString, PortStats> m_serialStats; // счёт принимающих портов
+    QStringList m_serialWaiting;            // порты, которые ждут переподключения
 };
 
 } // namespace um

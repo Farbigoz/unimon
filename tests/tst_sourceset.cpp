@@ -1,6 +1,7 @@
 /*
  * Набор источников: поток ввода-вывода, порядок "сначала запись, потом разбор",
- * feed, сигналы состояния и закрытие с открытыми источниками.
+ * feed, сигналы состояния, переподключение пропавших портов и закрытие с
+ * открытыми источниками.
  */
 
 #include "unimon/io/archivewriter.h"
@@ -12,11 +13,15 @@
 #include "udiag/udiag_frame.hpp"
 
 #include <QElapsedTimer>
+#include <QHash>
+#include <QMutex>
+#include <QSet>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QUdpSocket>
 #include <QtTest>
 
+#include <atomic>
 #include <cstring>
 
 using namespace um;
@@ -88,6 +93,77 @@ QVector<Datagram> readBack(const QString &path)
 
     return out;
 }
+
+/*
+ * Порты, которые можно выдернуть и вставить обратно. Открыватель зовётся в
+ * потоке ввода-вывода, поэтому общее с тестом - под замком.
+ */
+struct Plugs {
+    QMutex mutex;
+    QSet<QString> missing;
+    QHash<QString, FakePort *> ports; // последнее открытое устройство порта
+    QVector<QPair<QString, int>> opened; // удачные открытия: порт и скорость
+    std::atomic<int> attempts{0};       // все попытки, в том числе неудачные
+
+    SerialSource::Opener opener()
+    {
+        return [this](const QString &name, const int baud, QString *error) -> QIODevice * {
+            QMutexLocker lock(&mutex);
+
+            attempts++;
+
+            if (missing.contains(name)) {
+                *error = QStringLiteral("порт не найден");
+
+                return nullptr;
+            }
+
+            auto *port = new FakePort;
+
+            port->open(QIODevice::ReadOnly);
+            ports.insert(name, port);
+            opened.append({name, baud});
+
+            return port;
+        };
+    }
+
+    FakePort *port(const QString &name)
+    {
+        QMutexLocker lock(&mutex);
+
+        return ports.value(name);
+    }
+
+    int openCount()
+    {
+        QMutexLocker lock(&mutex);
+
+        return opened.size();
+    }
+
+    /* Переходник выдернули: порта больше нет, открытое устройство закрывается само. */
+    void pull(const QString &name)
+    {
+        FakePort *device = nullptr;
+
+        {
+            QMutexLocker lock(&mutex);
+
+            missing.insert(name);
+            device = ports.take(name);
+        }
+
+        QMetaObject::invokeMethod(device, [device] { device->close(); }, Qt::BlockingQueuedConnection);
+    }
+
+    void plugIn(const QString &name)
+    {
+        QMutexLocker lock(&mutex);
+
+        missing.remove(name);
+    }
+};
 
 /* Приёмник пачек в потоке теста: копит всё, что пришло. */
 struct Sink {
@@ -301,6 +377,258 @@ private slots:
         QCOMPARE(states.at(2).at(1).toString(), QStringLiteral("COM7"));
         QCOMPARE(states.at(2).at(2).toBool(), false);
         QVERIFY(states.at(2).at(3).toString().isEmpty());
+    }
+
+    /*
+     * С переподключением порт, закрывшийся сам, не закрыт, а ждёт: об этом одно
+     * сообщение, сколько бы попыток ни было. Вернулся - открыт с той же скоростью,
+     * данные идут дальше.
+     */
+    void serialReconnects()
+    {
+        SourceSet sources;
+        Sink sink(sources);
+        Plugs plugs;
+        QSignalSpy states(&sources, &SourceSet::sourceStateChanged);
+        QSignalSpy serialStates(&sources, &SourceSet::serialStateChanged);
+        QSignalSpy waiting(&sources, &SourceSet::sourceWaiting);
+        QSignalSpy serialWaiting(&sources, &SourceSet::serialWaiting);
+        const QString name = QStringLiteral("COM7");
+
+        sources.serial()->setOpener(plugs.opener());
+        sources.setReconnectIntervalMs(20);
+        QVERIFY(!sources.autoReconnect());
+        sources.setAutoReconnect(true);
+        QVERIFY(sources.autoReconnect());
+
+        sources.openSerial(name, 57600);
+        QTRY_COMPARE(states.size(), 1);
+        QCOMPARE(states.at(0).at(2).toBool(), true);
+
+        plugs.pull(name);
+        QTRY_COMPARE(waiting.size(), 1);
+        QCOMPARE(waiting.at(0).at(0).value<um::SourceKind>(), SourceKind::Serial);
+        QCOMPARE(waiting.at(0).at(1).toString(), name);
+        QVERIFY(!waiting.at(0).at(2).toString().isEmpty());
+        QCOMPARE(serialWaiting.size(), 1);
+        QCOMPARE(serialWaiting.at(0).at(0).toString(), name);
+
+        /* Попытки идут, а сообщений больше нет: ни закрытия, ни повторного ожидания. */
+        const int before = plugs.attempts;
+
+        QTRY_VERIFY(plugs.attempts >= before + 3);
+        QCOMPARE(states.size(), 1);
+        QCOMPARE(waiting.size(), 1);
+
+        bool isWaiting = false;
+        bool isOpen = true;
+
+        sources.io([&] {
+            isWaiting = sources.isWaiting(SourceKind::Serial, name);
+            isOpen = sources.serial()->isOpen(name);
+        });
+        QVERIFY(isWaiting);
+        QVERIFY(!isOpen);
+
+        plugs.plugIn(name);
+        QTRY_COMPARE(states.size(), 2);
+        QCOMPARE(states.at(1).at(1).toString(), name);
+        QCOMPARE(states.at(1).at(2).toBool(), true);
+        QVERIFY(states.at(1).at(3).toString().isEmpty());
+        QCOMPARE(serialStates.size(), 2);
+        QCOMPARE(waiting.size(), 1);
+
+        {
+            QMutexLocker lock(&plugs.mutex);
+
+            QCOMPARE(plugs.opened, (QVector<QPair<QString, int>>({{name, 57600}, {name, 57600}})));
+        }
+
+        sources.io([&] { isWaiting = sources.isWaiting(SourceKind::Serial, name); });
+        QVERIFY(!isWaiting);
+
+        FakePort *port = plugs.port(name);
+        const QByteArray message("after-reconnect");
+
+        QMetaObject::invokeMethod(port, [port, message] { port->put(frame(message)); }, Qt::BlockingQueuedConnection);
+        QTRY_COMPARE(sink.received.size(), 1);
+        QCOMPARE(sink.received.at(0).payload, message);
+        QCOMPARE(sink.received.at(0).source, serialSourceLabel(name));
+
+        /* Попытки кончились: порт на месте. */
+        const int attempts = plugs.attempts;
+
+        QTest::qWait(100);
+        QCOMPARE(plugs.attempts.load(), attempts);
+
+        sources.closeSerial(name);
+        QTRY_COMPARE(states.size(), 3);
+        QCOMPARE(states.at(2).at(2).toBool(), false);
+        QVERIFY(states.at(2).at(3).toString().isEmpty());
+    }
+
+    /* Без переподключения - как всегда: закрытие с ошибкой, и порт больше не открывается. */
+    void serialWithoutReconnectCloses()
+    {
+        SourceSet sources;
+        Plugs plugs;
+        QSignalSpy states(&sources, &SourceSet::sourceStateChanged);
+        QSignalSpy waiting(&sources, &SourceSet::sourceWaiting);
+        const QString name = QStringLiteral("COM7");
+
+        sources.serial()->setOpener(plugs.opener());
+        sources.setReconnectIntervalMs(20);
+
+        sources.openSerial(name, 115200);
+        QTRY_COMPARE(states.size(), 1);
+
+        plugs.pull(name);
+        QTRY_COMPARE(states.size(), 2);
+        QCOMPARE(states.at(1).at(1).toString(), name);
+        QCOMPARE(states.at(1).at(2).toBool(), false);
+        QVERIFY(!states.at(1).at(3).toString().isEmpty());
+
+        plugs.plugIn(name);
+        QTest::qWait(150);
+        QCOMPARE(plugs.attempts.load(), 1);
+        QCOMPARE(states.size(), 2);
+        QVERIFY(waiting.isEmpty());
+    }
+
+    /* Закрытие командой отменяет ожидание - по одному порту и всё сразу; о закрытии сообщается без ошибки. */
+    void closeCancelsWaiting()
+    {
+        SourceSet sources;
+        Plugs plugs;
+        QSignalSpy states(&sources, &SourceSet::sourceStateChanged);
+        QSignalSpy waiting(&sources, &SourceSet::sourceWaiting);
+        const QStringList names{QStringLiteral("COM7"), QStringLiteral("COM8"), QStringLiteral("COM9")};
+
+        sources.serial()->setOpener(plugs.opener());
+        sources.setReconnectIntervalMs(20);
+        sources.setAutoReconnect(true);
+
+        for (const QString &name : names) {
+            sources.openSerial(name, 9600);
+        }
+
+        QTRY_COMPARE(states.size(), 3);
+
+        for (const QString &name : names) {
+            plugs.pull(name);
+        }
+
+        QTRY_COMPARE(waiting.size(), 3);
+
+        sources.closeSerial(names.at(0));
+        QTRY_COMPARE(states.size(), 4);
+        QCOMPARE(states.at(3).at(1).toString(), names.at(0));
+        QCOMPARE(states.at(3).at(2).toBool(), false);
+        QVERIFY(states.at(3).at(3).toString().isEmpty());
+
+        sources.closeAll();
+        QTRY_COMPARE(states.size(), 6);
+
+        QStringList closed;
+
+        for (int i = 4; i < 6; i++) {
+            closed.append(states.at(i).at(1).toString());
+            QCOMPARE(states.at(i).at(2).toBool(), false);
+            QVERIFY(states.at(i).at(3).toString().isEmpty());
+        }
+
+        closed.sort();
+        QCOMPARE(closed, names.mid(1));
+
+        /* Порты вернулись, а их уже никто не ждёт. */
+        const int attempts = plugs.attempts;
+
+        for (const QString &name : names) {
+            plugs.plugIn(name);
+        }
+
+        QTest::qWait(150);
+        QCOMPARE(plugs.attempts.load(), attempts);
+        QCOMPARE(states.size(), 6);
+        QCOMPARE(plugs.openCount(), 3);
+    }
+
+    /* Переподключение выключили, пока порт ждал: он закрывается с той ошибкой, с которой отказал. */
+    void turningOffClosesWaiting()
+    {
+        SourceSet sources;
+        Plugs plugs;
+        QSignalSpy states(&sources, &SourceSet::sourceStateChanged);
+        QSignalSpy waiting(&sources, &SourceSet::sourceWaiting);
+        const QString name = QStringLiteral("COM7");
+
+        sources.serial()->setOpener(plugs.opener());
+        sources.setReconnectIntervalMs(20);
+        sources.setAutoReconnect(true);
+        sources.openSerial(name, 9600);
+        QTRY_COMPARE(states.size(), 1);
+
+        plugs.pull(name);
+        QTRY_COMPARE(waiting.size(), 1);
+
+        sources.setAutoReconnect(false);
+        QVERIFY(!sources.autoReconnect());
+        QTRY_COMPARE(states.size(), 2);
+        QCOMPARE(states.at(1).at(2).toBool(), false);
+        QCOMPARE(states.at(1).at(3).toString(), waiting.at(0).at(2).toString());
+
+        const int attempts = plugs.attempts;
+
+        plugs.plugIn(name);
+        QTest::qWait(150);
+        QCOMPARE(plugs.attempts.load(), attempts);
+    }
+
+    /*
+     * Порт пропал из списка системы, а сам не закрылся: с переподключением он
+     * закрывается молча и ждёт, без него - закрывается, как командой.
+     */
+    void droppedPortWaits()
+    {
+        SourceSet sources;
+        Plugs plugs;
+        QSignalSpy states(&sources, &SourceSet::sourceStateChanged);
+        QSignalSpy waiting(&sources, &SourceSet::sourceWaiting);
+
+        sources.serial()->setOpener(plugs.opener());
+        sources.setReconnectIntervalMs(20);
+        sources.setAutoReconnect(true);
+        sources.openSerial(QStringLiteral("COM7"), 9600);
+        sources.openSerial(QStringLiteral("COM8"), 9600);
+        QTRY_COMPARE(states.size(), 2);
+
+        {
+            QMutexLocker lock(&plugs.mutex);
+
+            plugs.missing.insert(QStringLiteral("COM7"));
+        }
+
+        sources.io([&] { sources.dropSerialNow(QStringLiteral("COM7"), QStringLiteral("порт пропал")); });
+        QTRY_COMPARE(waiting.size(), 1);
+        QCOMPARE(waiting.at(0).at(1).toString(), QStringLiteral("COM7"));
+        QCOMPARE(waiting.at(0).at(2).toString(), QStringLiteral("порт пропал"));
+
+        /* Повторное "пропал" ничего не меняет. */
+        sources.io([&] { sources.dropSerialNow(QStringLiteral("COM7"), QStringLiteral("порт пропал")); });
+
+        plugs.plugIn(QStringLiteral("COM7"));
+        QTRY_COMPARE(states.size(), 3);
+        QCOMPARE(states.at(2).at(1).toString(), QStringLiteral("COM7"));
+        QCOMPARE(states.at(2).at(2).toBool(), true);
+        QCOMPARE(waiting.size(), 1);
+
+        sources.setAutoReconnect(false);
+        sources.io([&] { sources.dropSerialNow(QStringLiteral("COM8"), QStringLiteral("порт пропал")); });
+        QTRY_COMPARE(states.size(), 4);
+        QCOMPARE(states.at(3).at(1).toString(), QStringLiteral("COM8"));
+        QCOMPARE(states.at(3).at(2).toBool(), false);
+        QVERIFY(states.at(3).at(3).toString().isEmpty());
+        QCOMPARE(waiting.size(), 1);
     }
 
     /* Набор с открытыми источниками и файлом закрывается сразу, файл после этого целый. */

@@ -571,11 +571,13 @@ private slots:
         s.sources.adapters = QStringList{QStringLiteral("\\Device\\NPF_{A}"), QStringLiteral("eth1")};
         s.sources.serial = {SerialChoice{QStringLiteral("COM3"), 921600, true},
                             SerialChoice{QStringLiteral("COM7"), 9600, false}};
+        s.sources.reconnect = true;
 
         QVERIFY(s.save(path));
         QVERIFY(Session::load(path, out));
         QVERIFY(!out.darkTheme);
         QVERIFY(out.sources == s.sources);
+        QVERIFY(out.sources.reconnect);
 
         QVERIFY(writeText(path, "{\"format\":\"unimon-session\",\"version\":1,\"captureDir\":\"cap\"}"));
         out = Session();

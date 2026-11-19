@@ -38,7 +38,10 @@
 #include <QDockWidget>
 #include <QtTest>
 #include <QComboBox>
+#include <QPointer>
 #include <QTreeWidget>
+
+#include <atomic>
 
 namespace {
 
@@ -110,6 +113,17 @@ QString shownValue(const QAbstractItemModel *model, const QString &path)
 
     return index.sibling(index.row(), um::SignalTreeModel::ColValue).data().toString();
 }
+
+/* Последовательный порт без порта: его можно только открыть и закрыть. */
+class FakePort : public QIODevice
+{
+public:
+    bool isSequential() const override { return true; }
+
+protected:
+    qint64 readData(char *, qint64) override { return 0; }
+    qint64 writeData(const char *, qint64) override { return -1; }
+};
 
 /* "Модуль" 2A: шлёт на порт схему и одну запись CH. */
 struct Module {
@@ -935,6 +949,123 @@ private slots:
         QTRY_VERIFY(sourcesStatus(window).startsWith(QStringLiteral("UDP %1 не открыт: ").arg(busy)));
         QVERIFY(!window.engine()->sourcesActive());
         QVERIFY(startAction(window)->isEnabled());
+    }
+
+    /*
+     * Флажок переподключения: по умолчанию снят, доступен на ходу, запоминается
+     * вместе с выбором источников. С ним выдернутый порт ждёт, захват идёт, а
+     * строка состояния говорит, что порт ждёт; вернулся - обычная строка.
+     */
+    void autoReconnectOnSourcesPanel()
+    {
+        const auto panel = [](um::MainWindow &w) { return w.findChild<um::SourcesPanel *>(); };
+        const auto reconnect = [](um::MainWindow &w) { return w.findChild<QCheckBox *>(QStringLiteral("autoReconnect")); };
+        const QString name = QStringLiteral("COM43");
+
+        {
+            um::MainWindow window;
+            um::SerialSource *serial = window.engine()->serialSource();
+            std::atomic<bool> present{true};
+            QPointer<QIODevice> current; // только в потоке ввода-вывода
+
+            serial->setOpener([&](const QString &, int, QString *error) -> QIODevice * {
+                if (!present) {
+                    *error = QStringLiteral("порт не найден");
+
+                    return nullptr;
+                }
+
+                auto *device = new FakePort;
+
+                device->open(QIODevice::ReadOnly);
+                current = device;
+
+                return device;
+            });
+
+            /* Переходник выдернули: устройство закрывается само, в потоке ввода-вывода. */
+            const auto pull = [&] {
+                present = false;
+                QMetaObject::invokeMethod(
+                    serial, [&current] {
+                        if (current) {
+                            current->close();
+                        }
+                    },
+                    Qt::BlockingQueuedConnection);
+            };
+
+            QVERIFY(reconnect(window));
+            QVERIFY(!reconnect(window)->isChecked());
+            QVERIFY(!window.engine()->autoReconnect());
+            QVERIFY(!panel(window)->choice().reconnect);
+
+            reconnect(window)->setChecked(true);
+            QVERIFY(window.engine()->autoReconnect());
+            QVERIFY(panel(window)->choice().reconnect);
+
+            window.findChild<QCheckBox *>(QStringLiteral("udpEnabled"))->setChecked(false);
+
+            auto *adapters = window.findChild<QListWidget *>(QStringLiteral("hsrAdapters"));
+
+            for (int i = 0; i < adapters->count(); i++) {
+                adapters->item(i)->setCheckState(Qt::Unchecked);
+            }
+
+            /*
+             * Список и старт - без цикла событий между ними: наблюдатель не успеет
+             * подставить настоящие порты машины. Если подставит позже, порт с
+             * переподключением лишь переоткроется.
+             */
+            panel(window)->applyPorts({um::NetAdapter{name, name + QStringLiteral(" - переходник")}}, QString());
+
+            auto *tree = window.findChild<QTreeWidget *>(QStringLiteral("serialPorts"));
+
+            QCOMPARE(tree->topLevelItem(0)->data(0, Qt::UserRole).toString(), name);
+            tree->topLevelItem(0)->setCheckState(0, Qt::Checked);
+            window.setEraseConfirm([] { return true; });
+            startAction(window)->trigger();
+            QVERIFY(window.engine()->sourcesActive());
+
+            /* Флажок - не выбор источника: на ходу он доступен, а выбор - нет. */
+            QVERIFY(reconnect(window)->isEnabled());
+            QVERIFY(!tree->isEnabled());
+            reconnect(window)->setChecked(false);
+            reconnect(window)->setChecked(true);
+            QVERIFY(window.engine()->sourcesActive());
+            QTRY_COMPARE(panel(window)->statusText(), QStringLiteral("Приём: COM43 115200"));
+
+            pull();
+            QTRY_VERIFY(panel(window)->statusText().contains(QStringLiteral("COM43: ждёт переподключения")));
+            QVERIFY(panel(window)->statusText().startsWith(QStringLiteral("Приём: все источники ждут переподключения")));
+            QVERIFY(window.engine()->captureState() == um::Engine::CaptureState::Running);
+            QVERIFY(stopAction(window)->isEnabled());
+
+            present = true;
+            QTRY_COMPARE_WITH_TIMEOUT(panel(window)->statusText(), QStringLiteral("Приём: COM43 115200"), 5000);
+            QVERIFY(window.engine()->captureState() == um::Engine::CaptureState::Running);
+
+            /* Выключили, пока порт ждал: порт закрыт, захват остановлен. */
+            pull();
+            QTRY_VERIFY(panel(window)->statusText().contains(QStringLiteral("ждёт переподключения")));
+            reconnect(window)->setChecked(false);
+            QTRY_VERIFY(!window.engine()->sourcesActive());
+            QVERIFY(window.engine()->captureState() == um::Engine::CaptureState::Stopped);
+            QVERIFY(!panel(window)->statusText().contains(QStringLiteral("ждёт")));
+            QVERIFY(startAction(window)->isEnabled());
+
+            reconnect(window)->setChecked(true);
+            window.close();
+        }
+
+        {
+            um::MainWindow window;
+
+            QVERIFY(reconnect(window)->isChecked());
+            QVERIFY(window.engine()->autoReconnect());
+            QVERIFY(panel(window)->choice().reconnect);
+            window.close();
+        }
     }
 
     /* Вкладка получает наименьший свободный номер. */

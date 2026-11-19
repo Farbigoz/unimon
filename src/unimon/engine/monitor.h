@@ -33,6 +33,7 @@ namespace um {
 
 class AdapterWatcher;
 class MonitorCore;
+class SerialSource;
 
 class Monitor : public StateView
 {
@@ -58,6 +59,22 @@ public:
     void closeSerial(const QString &port);
 
     void closeAllSources();
+
+    /*
+     * Переподключать пропавшие COM-порты и сетевые карты HSR; по умолчанию
+     * выключено, можно менять в любой момент. Включено: источник, отказавший сам
+     * (выдернули переходник), не закрывается, а ждёт - вместо sourceStateChanged
+     * с ошибкой приходит sourceWaiting. Библиотека открывает его снова с теми же
+     * настройками, как только он вернётся (порт пробуется раз в секунду, карта -
+     * раз в две), и сообщает sourceStateChanged(open). Закрытие командой отменяет
+     * ожидание. Выключение закрывает ждущие источники с ошибкой, с которой они
+     * отказали.
+     */
+    void setAutoReconnect(bool on);
+    bool autoReconnect() const;
+
+    /* Источник COM-портов: тесты подставляют ему своё устройство вместо порта (SerialSource::setOpener). */
+    SerialSource *serialSource() const;
 
     /*
      * Датаграмма, принятая самим хостом (своим сокетом, своим транспортом).
@@ -129,6 +146,13 @@ public:
 signals:
     /* Источник открыт или закрыт; error пуст, если всё в порядке. Закрытие с ошибкой - источник отказал сам. */
     void sourceStateChanged(um::SourceKind kind, const QString &id, bool open, const QString &error);
+
+    /*
+     * Источник отказал сам и ждёт переподключения (только при setAutoReconnect(true)).
+     * Дальше - sourceStateChanged(open == true), когда он вернётся, или закрытие
+     * без ошибки, если его закрыли командой.
+     */
+    void sourceWaiting(um::SourceKind kind, const QString &id, const QString &error);
 
     /* Счёт COM-порта с открытия; раз в секунду, если изменился. Байты без сообщений - не та скорость. */
     void serialStats(const QString &port, quint64 bytes, quint64 messages, quint64 badFrames);

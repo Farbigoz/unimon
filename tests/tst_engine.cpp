@@ -9,10 +9,13 @@
 #include "unimon/io/serialsource.h"
 #include "udiag/udiag_frame.hpp"
 
+#include <QMutex>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QUdpSocket>
 #include <QtTest>
+
+#include <atomic>
 
 using namespace um;
 
@@ -725,6 +728,185 @@ private slots:
         QCOMPARE(reader.registry()->deviceCount(), 2);
         QCOMPARE(snapshot(*reader.registry(), QStringLiteral("3A/CH/ADC")).values, QVector<qint64>({100, 200}));
         QCOMPARE(snapshot(*reader.registry(), QStringLiteral("3A #3/CH/ADC")).values, QVector<qint64>({100, 200}));
+    }
+    /*
+     * С переподключением порт, закрывшийся сам, захват не останавливает, даже
+     * если он единственный: порт ждёт, а вернувшись, приносит данные того же
+     * устройства на ту же ось, без ложного перезапуска. Без переподключения
+     * отказ единственного порта, как и раньше, останавливает захват.
+     */
+    void serialReconnectKeepsCapture()
+    {
+        Engine engine;
+        QMutex mutex;
+        FakePort *current = nullptr;
+        std::atomic<bool> present{true};
+        std::atomic<int> opens{0};
+        QSignalSpy states(&engine, &Engine::serialStateChanged);
+        QSignalSpy waiting(&engine, &Engine::serialWaiting);
+        const QString name = QStringLiteral("COM3");
+
+        engine.serialSource()->setOpener([&](const QString &, int, QString *error) -> QIODevice * {
+            if (!present) {
+                *error = QStringLiteral("порт не найден");
+
+                return nullptr;
+            }
+
+            auto *port = new FakePort;
+
+            port->open(QIODevice::ReadOnly);
+            opens++;
+
+            QMutexLocker lock(&mutex);
+
+            current = port;
+
+            return port;
+        });
+
+        const auto port = [&]() {
+            QMutexLocker lock(&mutex);
+
+            return current;
+        };
+
+        /* Устройство не перезапускается: его часы идут вровень с настоящими и через разрыв. */
+        QElapsedTimer clock;
+        uint16_t seq = 0;
+
+        clock.start();
+
+        const auto deviceUs = [&clock]() { return 1000000 + static_cast<uint64_t>(clock.nsecsElapsed() / 1000); };
+
+        QVERIFY(!engine.autoReconnect());
+        engine.setAutoReconnect(true);
+        QVERIFY(engine.autoReconnect());
+
+        engine.openSerial(name, 115200);
+        QVERIFY(engine.captureState() == Engine::CaptureState::Running);
+
+        QByteArray stream;
+
+        for (const testschema::Bytes &m : testschema::schemaMessages(3, seq, deviceUs())) {
+            stream += frame(m);
+        }
+
+        stream += frame(testschema::channelMessage(3, seq++, deviceUs(), 1, 1, 100));
+        feed(port(), stream);
+        QTRY_COMPARE(snapshot(*engine.registry(), QStringLiteral("3A/CH/ADC")).values, QVector<qint64>({100}));
+
+        /* Переходник выдернули: порт ждёт, захват идёт. */
+        present = false;
+
+        FakePort *pulled = port();
+
+        QMetaObject::invokeMethod(pulled, [pulled] { pulled->close(); }, Qt::BlockingQueuedConnection);
+        QTRY_COMPARE(waiting.size(), 1);
+        QCOMPARE(waiting.at(0).at(0).toString(), name);
+        QVERIFY(engine.sourcesActive());
+        QVERIFY(engine.captureState() == Engine::CaptureState::Running);
+
+        /* Ни одна попытка открыть порт заново не закрыла его и не остановила захват. */
+        QTest::qWait(1300);
+        QCOMPARE(states.size(), 1);
+        QVERIFY(engine.captureState() == Engine::CaptureState::Running);
+
+        present = true;
+        QTRY_COMPARE_WITH_TIMEOUT(states.size(), 2, 5000);
+        QCOMPARE(states.at(1).at(0).toString(), name);
+        QCOMPARE(states.at(1).at(1).toBool(), true);
+        QCOMPARE(opens.load(), 2);
+
+        feed(port(), frame(testschema::channelMessage(3, seq++, deviceUs(), 2, 1, 200)));
+        QTRY_COMPARE(snapshot(*engine.registry(), QStringLiteral("3A/CH/ADC")).values, QVector<qint64>({100, 200}));
+        QCOMPARE(engine.registry()->deviceCount(), 1);
+        QCOMPARE(engine.registry()->device(0).clock.restarts(), quint32(0));
+        QVERIFY(engine.captureState() == Engine::CaptureState::Running);
+
+        /* Без переподключения отказ единственного порта останавливает захват. */
+        engine.setAutoReconnect(false);
+        present = false;
+        pulled = port();
+        QMetaObject::invokeMethod(pulled, [pulled] { pulled->close(); }, Qt::BlockingQueuedConnection);
+        QTRY_VERIFY(!engine.sourcesActive());
+        QVERIFY(engine.captureState() == Engine::CaptureState::Stopped);
+        QCOMPARE(waiting.size(), 1);
+        QTRY_COMPARE(states.size(), 3);
+        QVERIFY(!states.at(2).at(2).toString().isEmpty());
+    }
+
+    /* Стоп отменяет ожидание; порт, ждавший при выключении переподключения, закрывается и останавливает захват. */
+    void stopCancelsWaitingPort()
+    {
+        Engine engine;
+        FakePort *current = nullptr;
+        std::atomic<bool> present{true};
+        std::atomic<int> attempts{0};
+        QMutex mutex;
+        QSignalSpy states(&engine, &Engine::serialStateChanged);
+        QSignalSpy waiting(&engine, &Engine::serialWaiting);
+
+        engine.serialSource()->setOpener([&](const QString &, int, QString *error) -> QIODevice * {
+            attempts++;
+
+            if (!present) {
+                *error = QStringLiteral("порт не найден");
+
+                return nullptr;
+            }
+
+            auto *port = new FakePort;
+
+            port->open(QIODevice::ReadOnly);
+
+            QMutexLocker lock(&mutex);
+
+            current = port;
+
+            return port;
+        });
+
+        const auto pull = [&]() {
+            present = false;
+
+            FakePort *port = nullptr;
+
+            {
+                QMutexLocker lock(&mutex);
+
+                port = current;
+            }
+
+            QMetaObject::invokeMethod(port, [port] { port->close(); }, Qt::BlockingQueuedConnection);
+        };
+
+        engine.setAutoReconnect(true);
+        engine.openSerial(QStringLiteral("COM3"), 115200);
+        pull();
+        QTRY_COMPARE(waiting.size(), 1);
+
+        engine.stopSources();
+        QVERIFY(!engine.sourcesActive());
+        QVERIFY(engine.captureState() == Engine::CaptureState::Stopped);
+        QTRY_COMPARE(states.size(), 2);
+        QCOMPARE(states.at(1).at(1).toBool(), false);
+        QVERIFY(states.at(1).at(2).toString().isEmpty());
+
+        const int before = attempts;
+
+        present = true;
+        QTest::qWait(1300);
+        QCOMPARE(attempts.load(), before);
+
+        /* Выключили переподключение, пока порт ждал: захват останавливается. */
+        engine.openSerial(QStringLiteral("COM3"), 115200);
+        QVERIFY(engine.captureState() == Engine::CaptureState::Running);
+        pull();
+        QTRY_COMPARE(waiting.size(), 2);
+        engine.setAutoReconnect(false);
+        QTRY_VERIFY(!engine.sourcesActive());
+        QVERIFY(engine.captureState() == Engine::CaptureState::Stopped);
     }
 };
 

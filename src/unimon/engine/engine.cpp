@@ -134,6 +134,8 @@ Engine::Engine(QObject *parent)
     connect(m_sources.get(), &SourceSet::adapterStateChanged, this, &Engine::onAdapterState);
     connect(m_sources.get(), &SourceSet::serialStateChanged, this, &Engine::serialStateChanged);
     connect(m_sources.get(), &SourceSet::serialStateChanged, this, &Engine::onSerialState);
+    connect(m_sources.get(), &SourceSet::adapterWaiting, this, &Engine::adapterWaiting);
+    connect(m_sources.get(), &SourceSet::serialWaiting, this, &Engine::serialWaiting);
     connect(m_sources.get(), &SourceSet::serialStats, this, &Engine::serialStats);
     connect(m_sources->writer(), &ArchiveWriter::stateChanged, this, &Engine::onRecorderState);
 }
@@ -256,7 +258,7 @@ void Engine::openAdapter(const QString &id, const QString &description)
     QString recordError;
 
     m_sources->io([&] {
-        m_sources->hsr()->openAdapter(id, description);
+        m_sources->openAdapterNow(id, description);
         ok = m_sources->hsr()->isOpen(id);
 
         if (ok && first) {
@@ -277,7 +279,7 @@ void Engine::openAdapter(const QString &id, const QString &description)
 
 void Engine::closeAdapter(const QString &id)
 {
-    m_sources->io([this, id] { m_sources->hsr()->closeAdapter(id); });
+    m_sources->io([this, id] { m_sources->closeAdapterNow(id); });
 
     m_adapters.remove(id);
     endCaptureIfIdle();
@@ -291,7 +293,7 @@ void Engine::openSerial(const QString &port, const int baud)
     QString recordError;
 
     m_sources->io([&] {
-        m_sources->serial()->openPort(port, baud);
+        m_sources->openSerialNow(port, baud);
         ok = m_sources->serial()->isOpen(port);
 
         if (ok && first) {
@@ -317,7 +319,7 @@ void Engine::openSerial(const QString &port, const int baud)
 
 void Engine::closeSerial(const QString &port)
 {
-    m_sources->io([this, port] { m_sources->serial()->closePort(port); });
+    m_sources->io([this, port] { m_sources->closeSerialNow(port); });
 
     m_serials.remove(port);
     endCaptureIfIdle();
@@ -325,16 +327,57 @@ void Engine::closeSerial(const QString &port)
 
 void Engine::stopSources()
 {
-    m_sources->io([this] {
-        m_sources->udp()->stop();
-        m_sources->hsr()->closeAll();
-        m_sources->serial()->closeAll();
-    });
+    m_sources->io([this] { m_sources->closeAllNow(); });
 
     m_udpOn = false;
     m_adapters.clear();
     m_serials.clear();
     endCaptureIfIdle();
+}
+
+bool Engine::serialGone(const QString &port)
+{
+    bool waiting = false;
+
+    m_sources->io([&] {
+        m_sources->dropSerialNow(port, QStringLiteral("порт пропал из системы"));
+        waiting = m_sources->isWaiting(SourceKind::Serial, port);
+    });
+
+    if (!waiting) {
+        m_serials.remove(port);
+        endCaptureIfIdle();
+    }
+
+    return waiting;
+}
+
+bool Engine::adapterGone(const QString &id)
+{
+    bool waiting = false;
+
+    m_sources->io([&] {
+        m_sources->dropAdapterNow(id, QStringLiteral("карта пропала из системы"));
+        waiting = m_sources->isWaiting(SourceKind::Hsr, id);
+    });
+
+    if (!waiting) {
+        m_adapters.remove(id);
+        endCaptureIfIdle();
+    }
+
+    return waiting;
+}
+
+void Engine::setAutoReconnect(const bool on)
+{
+    /* Ждущие источники при выключении закроются с ошибкой; это разберут onSerialState и onAdapterState. */
+    m_sources->setAutoReconnect(on);
+}
+
+bool Engine::autoReconnect() const
+{
+    return m_sources->autoReconnect();
 }
 
 void Engine::clearCapture()
@@ -529,7 +572,8 @@ void Engine::onAdapterState(const QString &id, const bool open, const QString &e
     /*
      * Открытие и закрытие по команде учтены сразу в openAdapter и closeAdapter;
      * сюда они доходят с опозданием и уже ничего не значат. Интересен только
-     * отказ карты во время работы: проверяем, что она действительно закрыта.
+     * отказ карты во время работы: проверяем, что она действительно закрыта и
+     * не ждёт переподключения. Ждущая карта сюда не приходит вовсе.
      */
     Q_UNUSED(error)
 
@@ -539,7 +583,7 @@ void Engine::onAdapterState(const QString &id, const bool open, const QString &e
 
     bool stillOpen = false;
 
-    m_sources->io([&] { stillOpen = m_sources->hsr()->isOpen(id); });
+    m_sources->io([&] { stillOpen = m_sources->hsr()->isOpen(id) || m_sources->isWaiting(SourceKind::Hsr, id); });
 
     if (!stillOpen) {
         m_adapters.remove(id);
@@ -558,7 +602,9 @@ void Engine::onSerialState(const QString &port, const bool open, const QString &
 
     bool stillOpen = false;
 
-    m_sources->io([&] { stillOpen = m_sources->serial()->isOpen(port); });
+    m_sources->io([&] {
+        stillOpen = m_sources->serial()->isOpen(port) || m_sources->isWaiting(SourceKind::Serial, port);
+    });
 
     if (!stillOpen) {
         m_serials.remove(port);

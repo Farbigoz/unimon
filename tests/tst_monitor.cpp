@@ -8,13 +8,18 @@
 
 #include "unimon/engine/monitor.h"
 #include "unimon/engine/player.h"
+#include "unimon/io/serialsource.h"
+#include "udiag/udiag_frame.hpp"
 
 #include <QElapsedTimer>
 #include <QFile>
+#include <QMutex>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QUdpSocket>
 #include <QtTest>
+
+#include <atomic>
 
 using namespace um;
 
@@ -82,6 +87,46 @@ struct Module {
         send(testschema::Bytes(buffer, buffer + w.size()));
     }
 };
+
+/* Вместо последовательного порта: байты в него кладёт тест через очередь потока ввода-вывода. */
+class FakePort : public QIODevice
+{
+public:
+    bool isSequential() const override { return true; }
+    qint64 bytesAvailable() const override { return m_data.size() + QIODevice::bytesAvailable(); }
+
+    void put(const QByteArray &bytes)
+    {
+        m_data.append(bytes);
+        emit readyRead();
+    }
+
+protected:
+    qint64 readData(char *data, const qint64 max) override
+    {
+        const qint64 n = qMin<qint64>(max, m_data.size());
+
+        memcpy(data, m_data.constData(), static_cast<size_t>(n));
+        m_data.remove(0, static_cast<int>(n));
+
+        return n;
+    }
+
+    qint64 writeData(const char *, qint64) override { return -1; }
+
+private:
+    QByteArray m_data;
+};
+
+/* Кадр байтового потока: так сообщение идёт по UART. */
+QByteArray frame(const testschema::Bytes &message)
+{
+    QByteArray out;
+
+    udiag::frame_write(message.data(), message.size(), [&](const uint8_t byte) { out.append(static_cast<char>(byte)); });
+
+    return out;
+}
 
 const QString kState = QStringLiteral("3A/CH/STATE");
 const QString kAdc = QStringLiteral("3A/CH/ADC");
@@ -265,6 +310,111 @@ private slots:
         monitor.closeUdp();
         QTRY_COMPARE(states.count(), 2);
         QCOMPARE(states.last().at(2).toBool(), false);
+    }
+
+    /*
+     * Переподключение: без него порт, закрывшийся сам, - это закрытие с ошибкой;
+     * с ним - sourceWaiting, а когда порт вернулся, обычное открытие, и данные
+     * идут дальше.
+     */
+    void autoReconnectSerial()
+    {
+        Monitor monitor;
+        QMutex mutex;
+        FakePort *current = nullptr;
+        std::atomic<bool> present{true};
+        QSignalSpy states(&monitor, &Monitor::sourceStateChanged);
+        QSignalSpy waiting(&monitor, &Monitor::sourceWaiting);
+        const QString name = QStringLiteral("COM5");
+
+        monitor.serialSource()->setOpener([&](const QString &, int, QString *error) -> QIODevice * {
+            if (!present) {
+                *error = QStringLiteral("порт не найден");
+
+                return nullptr;
+            }
+
+            auto *port = new FakePort;
+
+            port->open(QIODevice::ReadOnly);
+
+            QMutexLocker lock(&mutex);
+
+            current = port;
+
+            return port;
+        });
+
+        const auto port = [&]() {
+            QMutexLocker lock(&mutex);
+
+            return current;
+        };
+        const auto put = [](FakePort *device, const QByteArray &bytes) {
+            QMetaObject::invokeMethod(device, [device, bytes] { device->put(bytes); }, Qt::BlockingQueuedConnection);
+        };
+        const auto pull = [&]() {
+            present = false;
+
+            FakePort *device = port();
+
+            QMetaObject::invokeMethod(device, [device] { device->close(); }, Qt::BlockingQueuedConnection);
+        };
+
+        /* По умолчанию выключено: отказ - закрытие с ошибкой. */
+        QVERIFY(!monitor.autoReconnect());
+        monitor.openSerial(name, 115200);
+        QTRY_COMPARE(states.count(), 1);
+        pull();
+        QTRY_COMPARE(states.count(), 2);
+        QCOMPARE(states.at(1).at(2).toBool(), false);
+        QVERIFY(!states.at(1).at(3).toString().isEmpty());
+        QVERIFY(waiting.isEmpty());
+
+        present = true;
+        monitor.setAutoReconnect(true);
+        QVERIFY(monitor.autoReconnect());
+        monitor.openSerial(name, 115200);
+        QTRY_COMPARE(states.count(), 3);
+        QCOMPARE(states.at(2).at(2).toBool(), true);
+
+        QElapsedTimer clock;
+        uint16_t seq = 0;
+        QByteArray stream;
+
+        clock.start();
+
+        const auto deviceUs = [&clock]() { return 1000000 + static_cast<uint64_t>(clock.nsecsElapsed() / 1000); };
+
+        for (const testschema::Bytes &m : testschema::schemaMessages(3, seq, deviceUs())) {
+            stream += frame(m);
+        }
+
+        stream += frame(testschema::channelMessage(3, seq++, deviceUs(), 1, 1, 10));
+        put(port(), stream);
+        QTRY_COMPARE(monitor.value(kState).raw, qint64(1));
+
+        pull();
+        QTRY_COMPARE(waiting.count(), 1);
+        QCOMPARE(waiting.at(0).at(0).value<SourceKind>(), SourceKind::Serial);
+        QCOMPARE(waiting.at(0).at(1).toString(), name);
+        QVERIFY(!waiting.at(0).at(2).toString().isEmpty());
+        QCOMPARE(states.count(), 3);
+
+        present = true;
+        QTRY_COMPARE_WITH_TIMEOUT(states.count(), 4, 5000);
+        QCOMPARE(states.at(3).at(1).toString(), name);
+        QCOMPARE(states.at(3).at(2).toBool(), true);
+        QCOMPARE(waiting.count(), 1);
+
+        put(port(), frame(testschema::channelMessage(3, seq++, deviceUs(), 2, 1, 20)));
+        QTRY_COMPARE(monitor.value(kState).raw, qint64(2));
+        QCOMPARE(monitor.device(kDevice).restarts, quint32(0));
+
+        monitor.closeSerial(name);
+        QTRY_COMPARE(states.count(), 5);
+        QCOMPARE(states.at(4).at(2).toBool(), false);
+        QVERIFY(states.at(4).at(3).toString().isEmpty());
     }
 
     void interfaceLists()

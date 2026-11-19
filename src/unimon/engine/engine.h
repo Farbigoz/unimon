@@ -8,7 +8,9 @@
  *
  * Здесь же живёт понятие захвата. Захват начинается, когда включается первый
  * источник: предыдущий захват стирается, время идёт с нуля. Когда выключается
- * последний источник, захват останавливается и остаётся на экране. Всё принятое
+ * последний источник, захват останавливается и остаётся на экране. Источник,
+ * который ждёт переподключения (setAutoReconnect), считается включённым: захват
+ * идёт, даже если ждут все. Всё принятое
  * за захват пишется сырым потоком во временный файл; сохранить захват - значит
  * скопировать этот файл, открыть - прогнать файл через конвейер приёма.
  */
@@ -75,6 +77,23 @@ public:
 
     void stopSources();
 
+    /*
+     * Порт или карта пропали из списка системы, а источник мог этого и не
+     * заметить. С переподключением источник ждёт возвращения (сигналы
+     * serialWaiting, adapterWaiting), без него закрывается, как closeSerial и
+     * closeAdapter. true - источник ждёт.
+     */
+    bool serialGone(const QString &port);
+    bool adapterGone(const QString &id);
+
+    /*
+     * Переподключать пропавшие COM-порты и сетевые карты (см. SourceSet::setAutoReconnect);
+     * по умолчанию выключено. Можно менять на ходу. Ждущий источник захват не
+     * останавливает; выключение на ходу закрывает ждущие источники.
+     */
+    void setAutoReconnect(bool on);
+    bool autoReconnect() const;
+
     CaptureState captureState() const { return m_state; }
 
     bool sourcesActive() const { return m_udpOn || !m_adapters.isEmpty() || !m_serials.isEmpty(); }
@@ -119,6 +138,10 @@ signals:
     void adapterStateChanged(const QString &id, bool open, const QString &error);
     void serialStateChanged(const QString &port, bool open, const QString &error);
 
+    /* Источник отказал сам и ждёт переподключения; вернётся - придёт открытие. */
+    void adapterWaiting(const QString &id, const QString &error);
+    void serialWaiting(const QString &port, const QString &error);
+
     /* Счёт порта с открытия: байты, сообщения, отброшенные кадры. Раз в секунду, если изменился. */
     void serialStats(const QString &port, quint64 bytes, quint64 messages, quint64 badFrames);
 
@@ -148,7 +171,7 @@ private:
 
     std::unique_ptr<SourceSet> m_sources;
 
-    /* Что включено, по мнению потока интерфейса. */
+    /* Что включено, по мнению потока интерфейса; ждущие переподключения - тоже. */
     bool m_udpOn = false;
     QSet<QString> m_adapters;
     QSet<QString> m_serials;

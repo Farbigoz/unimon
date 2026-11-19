@@ -350,7 +350,8 @@ bool Workspace::load(const QString &path, Workspace &out, QString *error)
 
 bool operator==(const SourceChoice &a, const SourceChoice &b)
 {
-    return a.udp == b.udp && a.port == b.port && a.adapters == b.adapters && a.serial == b.serial;
+    return a.udp == b.udp && a.port == b.port && a.adapters == b.adapters && a.serial == b.serial
+           && a.reconnect == b.reconnect;
 }
 
 void Session::touchRecent(const QString &path)
@@ -415,6 +416,7 @@ bool Session::save(const QString &path, QString *error) const
     }
 
     src.insert(QStringLiteral("serial"), serial);
+    src.insert(QStringLiteral("reconnect"), sources.reconnect);
     o.insert(QStringLiteral("sources"), src);
 
     QJsonObject mcp;
@@ -513,6 +515,8 @@ bool Session::load(const QString &path, Session &out, QString *error)
             s.sources.adapters.append(id);
         }
     }
+
+    s.sources.reconnect = src.value(QStringLiteral("reconnect")).toBool(false);
 
     QStringList seenPorts;
 
