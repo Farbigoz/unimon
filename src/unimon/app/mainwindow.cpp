@@ -224,6 +224,29 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     m_tree->setColumnWidth(SignalTreeModel::ColStored, 90);
     m_tree->setColumnWidth(SignalTreeModel::ColAge, 80);
 
+    /*
+     * Щелчок по заголовку имени меняет порядок по кругу: А→Я, Я→А, как в схеме.
+     * Сортировка представления (setSortingEnabled) не годится: у неё нет порядка схемы.
+     */
+    m_tree->header()->setSectionsClickable(true);
+    connect(m_tree->header(), &QHeaderView::sectionClicked, this, [this](const int section) {
+        if (section != SignalTreeModel::ColName) {
+            return;
+        }
+
+        switch (m_filter->nameSort()) {
+        case NameSort::Schema:
+            setSignalSort(NameSort::Ascending);
+            break;
+        case NameSort::Ascending:
+            setSignalSort(NameSort::Descending);
+            break;
+        case NameSort::Descending:
+            setSignalSort(NameSort::Schema);
+            break;
+        }
+    });
+
     layout->addWidget(query);
     layout->addWidget(m_tree, 1);
 
@@ -458,6 +481,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
 
     /* Тема - до вкладок: они берут её при создании. Выбор источников только отмечается, приём не начинается. */
     setDarkTheme(m_session.darkTheme);
+    setSignalSort(m_session.signalSort);
     m_sources->setChoice(m_session.sources);
 
     /* Сервер для агента - не приём с устройств: если он был включён, включается и после запуска. */
@@ -1049,6 +1073,20 @@ bool MainWindow::confirmErase()
     }
 
     return false;
+}
+
+void MainWindow::setSignalSort(const NameSort sort)
+{
+    QHeaderView *header = m_tree->header();
+
+    m_filter->setNameSort(sort);
+    m_session.signalSort = sort;
+    header->setSortIndicatorShown(sort != NameSort::Schema);
+
+    if (sort != NameSort::Schema) {
+        header->setSortIndicator(SignalTreeModel::ColName,
+                                 sort == NameSort::Ascending ? Qt::AscendingOrder : Qt::DescendingOrder);
+    }
 }
 
 void MainWindow::saveSession()

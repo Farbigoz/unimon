@@ -444,6 +444,15 @@ private slots:
         QCOMPARE(out.recentWorkspaces, s.recentWorkspaces);
         QCOMPARE(out.captureDir, s.captureDir);
         QCOMPARE(out.workspaceDir, s.workspaceDir);
+        QCOMPARE(out.signalSort, NameSort::Schema);
+
+        /* Порядок дерева сигналов. */
+        for (const NameSort sort : {NameSort::Ascending, NameSort::Descending, NameSort::Schema}) {
+            s.signalSort = sort;
+            QVERIFY2(s.save(path, &error), qPrintable(error));
+            QVERIFY2(Session::load(path, out, &error), qPrintable(error));
+            QCOMPARE(out.signalSort, sort);
+        }
     }
 
     void sessionSaveCreatesDirectory()

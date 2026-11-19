@@ -249,6 +249,10 @@ int SignalTreeModel::columnCount(const QModelIndex &) const
 
 QVariant SignalTreeModel::headerData(const int section, const Qt::Orientation orientation, const int role) const
 {
+    if (orientation == Qt::Horizontal && role == Qt::ToolTipRole && section == ColName) {
+        return QStringLiteral("Щелчок - порядок строк: по имени А→Я, Я→А, как в схеме");
+    }
+
     if (orientation != Qt::Horizontal || role != Qt::DisplayRole) {
         return QVariant();
     }
@@ -745,6 +749,36 @@ SignalFilterModel::SignalFilterModel(QObject *parent) : QSortFilterProxyModel(pa
 {
     /* Группа и устройство видны, пока под ними есть хоть один подходящий сигнал. */
     setRecursiveFilteringEnabled(true);
+
+    m_collator.setNumericMode(true);
+    m_collator.setCaseSensitivity(Qt::CaseInsensitive);
+}
+
+void SignalFilterModel::setNameSort(const NameSort sort)
+{
+    m_nameSort = sort;
+
+    /* Столбец -1 возвращает порядок исходной модели, то есть схемы. */
+    if (sort == NameSort::Schema) {
+        QSortFilterProxyModel::sort(-1);
+    } else {
+        QSortFilterProxyModel::sort(SignalTreeModel::ColName,
+                                    sort == NameSort::Ascending ? Qt::AscendingOrder : Qt::DescendingOrder);
+    }
+}
+
+bool SignalFilterModel::lessThan(const QModelIndex &left, const QModelIndex &right) const
+{
+    const int order = m_collator.compare(left.data(Qt::DisplayRole).toString(), right.data(Qt::DisplayRole).toString());
+
+    /* Одинаковые имена (устройства на разных портах) - порядком схемы, при любом направлении одинаково. */
+    if (order != 0) {
+        return order < 0;
+    }
+
+    const bool before = left.row() < right.row();
+
+    return (m_nameSort == NameSort::Descending) ? !before : before;
 }
 
 void SignalFilterModel::notifyNodeStates(const QModelIndex &parent)

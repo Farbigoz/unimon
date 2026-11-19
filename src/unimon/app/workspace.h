@@ -138,6 +138,13 @@ struct ExportChoice {
 
 bool operator==(const ExportChoice &a, const ExportChoice &b);
 
+/* Порядок строк в дереве сигналов: как в схеме устройства или по имени. */
+enum class NameSort {
+    Schema,     // как пришло в схеме: устройства по появлению, группы и поля - порядком прошивки
+    Ascending,  // по имени, А -> Я
+    Descending, // по имени, Я -> А
+};
+
 /*
  * Состояние программы между запусками: рабочее пространство последнего сеанса,
  * недавние файлы, последние каталоги, тема, выбор источников. Один файл JSON
@@ -153,8 +160,9 @@ bool operator==(const ExportChoice &a, const ExportChoice &b);
  *           "mcp": { "enabled": false, "port": 8765 },
  *           "export": { "form": "wide", "time": "elapsed", "raw": false,  // form: "wide" | "long"
  *                       "separator": ";", "decimal": ",", "bom": true, // time: "elapsed" | "wall" | "both"
- *                       "dir": "..." } }
- * Ключи theme, sources, sources.reconnect, mcp и export необязательны: в старых файлах их нет.
+ *                       "dir": "..." },
+ *           "signalSort": "schema" }                          // "schema" | "asc" | "desc"
+ * Ключи theme, sources, sources.reconnect, mcp, export и signalSort необязательны: в старых файлах их нет.
  */
 struct Session {
     Workspace workspace;
@@ -167,6 +175,7 @@ struct Session {
     bool mcpEnabled = false;       // сервер MCP для агента был включён
     int mcpPort = 8765;            // порт сервера MCP на 127.0.0.1
     ExportChoice exportChoice;     // как выгружали в CSV в последний раз
+    NameSort signalSort = NameSort::Schema; // порядок строк в дереве сигналов
 
     /* Ставит path первым в недавних, убирает повтор, обрезает список до kMaxRecent. */
     void touchRecent(const QString &path);

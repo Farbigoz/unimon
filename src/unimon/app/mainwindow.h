@@ -91,6 +91,10 @@ public:
     bool darkTheme() const { return m_session.darkTheme; }
     void setDarkTheme(bool dark);
 
+    /* Порядок строк дерева сигналов (щелчок по заголовку имени меняет его по кругу). Запоминается в сеансе. */
+    NameSort signalSort() const { return m_session.signalSort; }
+    void setSignalSort(NameSort sort);
+
     /* Запоминает рабочее пространство и недавние файлы до следующего запуска. */
     void saveSession();
 

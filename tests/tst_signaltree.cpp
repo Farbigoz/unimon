@@ -811,6 +811,107 @@ private slots:
         QVERIFY(!findKey(model, QStringLiteral("1A")).data(Qt::ForegroundRole).isValid());
         QVERIFY(dotColor(findKey(model, QStringLiteral("1A"))).isValid());
     }
+
+    void nameSortOrdersEveryLevel()
+    {
+        Registry registry;
+        SignalTreeModel model(&registry);
+        SignalFilterModel filter;
+
+        filter.setSourceModel(&model);
+
+        /* Порядок схемы нарочно не алфавитный; числа в именах и разный регистр. */
+        const int dz = registry.ensureDevice(QStringLiteral("z"), QStringLiteral("test"));
+        const int da = registry.ensureDevice(QStringLiteral("A"), QStringLiteral("test"));
+        const int g2 = registry.ensureGroup(dz, QStringLiteral("K_2"));
+        const int g10 = registry.ensureGroup(dz, QStringLiteral("K_10"));
+        const int ga = registry.ensureGroup(da, QStringLiteral("G"));
+
+        registry.defineSignal(g2, QStringLiteral("ADC_10"), ValueKind::Unsigned, 8, nullptr);
+        registry.defineSignal(g2, QStringLiteral("adc_2"), ValueKind::Unsigned, 8, nullptr);
+        registry.defineSignal(g2, QStringLiteral("Adc_1"), ValueKind::Unsigned, 8, nullptr);
+        registry.defineSignal(g10, QStringLiteral("X"), ValueKind::Unsigned, 8, nullptr);
+        registry.defineSignal(ga, QStringLiteral("Y"), ValueKind::Unsigned, 8, nullptr);
+
+        const auto names = [&filter](const QModelIndex &parent) {
+            QStringList out;
+
+            for (int row = 0; row < filter.rowCount(parent); row++) {
+                out.append(filter.index(row, SignalTreeModel::ColName, parent).data().toString());
+            }
+
+            return out;
+        };
+
+        const auto node = [&filter](const QString &key) { return findKey(filter, key); };
+
+        /* По умолчанию - как в схеме. */
+        QCOMPARE(filter.nameSort(), NameSort::Schema);
+        QCOMPARE(names(QModelIndex()), (QStringList{QStringLiteral("z"), QStringLiteral("A")}));
+        QCOMPARE(names(node(QStringLiteral("z/K_2"))),
+                 (QStringList{QStringLiteral("ADC_10"), QStringLiteral("adc_2"), QStringLiteral("Adc_1")}));
+
+        /* По имени на каждом уровне: без учёта регистра, числа по значению. */
+        filter.setNameSort(NameSort::Ascending);
+        QCOMPARE(names(QModelIndex()), (QStringList{QStringLiteral("A"), QStringLiteral("z")}));
+        QCOMPARE(names(node(QStringLiteral("z"))), (QStringList{QStringLiteral("K_2"), QStringLiteral("K_10")}));
+        QCOMPARE(names(node(QStringLiteral("z/K_2"))),
+                 (QStringList{QStringLiteral("Adc_1"), QStringLiteral("adc_2"), QStringLiteral("ADC_10")}));
+
+        /* Сигналы для графика идут в порядке дерева. */
+        QCOMPARE(filter.signalPaths({node(QStringLiteral("z/K_2"))}),
+                 (QStringList{QStringLiteral("z/K_2/Adc_1"), QStringLiteral("z/K_2/adc_2"),
+                              QStringLiteral("z/K_2/ADC_10")}));
+
+        /* Новый сигнал встаёт на своё место сразу. */
+        registry.defineSignal(g2, QStringLiteral("adc_3"), ValueKind::Unsigned, 8, nullptr);
+        QCOMPARE(names(node(QStringLiteral("z/K_2"))),
+                 (QStringList{QStringLiteral("Adc_1"), QStringLiteral("adc_2"), QStringLiteral("adc_3"),
+                              QStringLiteral("ADC_10")}));
+
+        filter.setNameSort(NameSort::Descending);
+        QCOMPARE(names(QModelIndex()), (QStringList{QStringLiteral("z"), QStringLiteral("A")}));
+        QCOMPARE(names(node(QStringLiteral("z/K_2"))),
+                 (QStringList{QStringLiteral("ADC_10"), QStringLiteral("adc_3"), QStringLiteral("adc_2"),
+                              QStringLiteral("Adc_1")}));
+
+        /* Отбор и сортировка вместе. */
+        filter.setQuery(QStringLiteral("adc"));
+        QCOMPARE(names(QModelIndex()), QStringList{QStringLiteral("z")});
+        QCOMPARE(names(node(QStringLiteral("z"))), QStringList{QStringLiteral("K_2")});
+        filter.setQuery(QString());
+
+        /* Обратно к схеме. */
+        filter.setNameSort(NameSort::Schema);
+        QCOMPARE(names(QModelIndex()), (QStringList{QStringLiteral("z"), QStringLiteral("A")}));
+        QCOMPARE(names(node(QStringLiteral("z/K_2"))),
+                 (QStringList{QStringLiteral("ADC_10"), QStringLiteral("adc_2"), QStringLiteral("Adc_1"),
+                              QStringLiteral("adc_3")}));
+    }
+
+    void nameSortKeepsSchemaOrderForEqualNames()
+    {
+        Registry registry;
+        SignalTreeModel model(&registry);
+        SignalFilterModel filter;
+
+        filter.setSourceModel(&model);
+
+        /* Имена, равные без учёта регистра, стоят порядком схемы при любом направлении. */
+        const int d = registry.ensureDevice(QStringLiteral("D"), QStringLiteral("test"));
+        const int g = registry.ensureGroup(d, QStringLiteral("G"));
+        const int s1 = registry.defineSignal(g, QStringLiteral("b"), ValueKind::Unsigned, 8, nullptr);
+        const int s2 = registry.defineSignal(g, QStringLiteral("B"), ValueKind::Unsigned, 8, nullptr);
+
+        for (const NameSort sort : {NameSort::Ascending, NameSort::Descending}) {
+            filter.setNameSort(sort);
+
+            const QModelIndex group = findKey(filter, QStringLiteral("D/G"));
+
+            QCOMPARE(filter.index(0, 0, group).data(SignalTreeModel::PathRole).toString(), registry.signal(s1).path);
+            QCOMPARE(filter.index(1, 0, group).data(SignalTreeModel::PathRole).toString(), registry.signal(s2).path);
+        }
+    }
 };
 
 QTEST_MAIN(TestSignalTree)

@@ -27,9 +27,11 @@
  * ролями Decoration, Foreground и ToolTip; на каждом тике он не испускается.
  */
 
+#include "unimon/app/workspace.h"
 #include "unimon/core/registry.h"
 
 #include <QAbstractItemModel>
+#include <QCollator>
 #include <QSet>
 #include <QSortFilterProxyModel>
 #include <QStringList>
@@ -150,7 +152,12 @@ private:
     QSet<QString> m_checked;
 };
 
-/* Отбор сигналов по подстрокам пути: все слова запроса должны встретиться в пути. */
+/*
+ * Отбор сигналов по подстрокам пути: все слова запроса должны встретиться в пути.
+ * Здесь же порядок строк: как в схеме или по имени на каждом уровне дерева
+ * (устройства, группы внутри устройства, поля внутри группы). Имена сравниваются
+ * без учёта регистра и с числами по значению: ADC_2 стоит раньше ADC_10.
+ */
 class SignalFilterModel : public QSortFilterProxyModel
 {
     Q_OBJECT
@@ -159,6 +166,9 @@ public:
     explicit SignalFilterModel(QObject *parent = nullptr);
 
     void setQuery(const QString &query);
+
+    NameSort nameSort() const { return m_nameSort; }
+    void setNameSort(NameSort sort);
 
     /*
      * При активном отборе галочка группы и устройства считается по видимым под
@@ -180,6 +190,7 @@ public:
 
 protected:
     bool filterAcceptsRow(int sourceRow, const QModelIndex &sourceParent) const override;
+    bool lessThan(const QModelIndex &left, const QModelIndex &right) const override;
 
 private:
     void collectPaths(const QModelIndex &index, QStringList &out, QSet<QString> &seen) const;
@@ -187,6 +198,8 @@ private:
     void notifyNodeStates(const QModelIndex &parent);
 
     QStringList m_words;
+    NameSort m_nameSort = NameSort::Schema;
+    QCollator m_collator;
 };
 
 } // namespace um

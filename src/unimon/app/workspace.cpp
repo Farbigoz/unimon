@@ -430,6 +430,9 @@ bool Session::save(const QString &path, QString *error) const
     mcp.insert(QStringLiteral("enabled"), mcpEnabled);
     mcp.insert(QStringLiteral("port"), mcpPort);
     o.insert(QStringLiteral("mcp"), mcp);
+    o.insert(QStringLiteral("signalSort"), signalSort == NameSort::Ascending    ? QStringLiteral("asc")
+                                           : signalSort == NameSort::Descending ? QStringLiteral("desc")
+                                                                                : QStringLiteral("schema"));
 
     QJsonObject ex;
 
@@ -517,6 +520,12 @@ bool Session::load(const QString &path, Session &out, QString *error)
 
     s.mcpEnabled = mcp.value(QStringLiteral("enabled")).toBool(false);
     s.mcpPort = (mcpPort >= 1 && mcpPort <= 65535) ? mcpPort : s.mcpPort;
+
+    const QString signalSort = o.value(QStringLiteral("signalSort")).toString();
+
+    s.signalSort = (signalSort == QLatin1String("asc"))    ? NameSort::Ascending
+                   : (signalSort == QLatin1String("desc")) ? NameSort::Descending
+                                                           : NameSort::Schema;
 
     /* Выбор экспорта: незнакомые значения - испорченный файл, остаётся выбор по умолчанию. */
     const QJsonObject ex = o.value(QStringLiteral("export")).toObject();

@@ -40,6 +40,7 @@
 #include <QDialog>
 #include <QTextBrowser>
 #include <QDockWidget>
+#include <QHeaderView>
 #include <QtTest>
 #include <QComboBox>
 #include <QMenu>
@@ -1070,6 +1071,57 @@ private slots:
             QVERIFY(reconnect(window)->isChecked());
             QVERIFY(window.engine()->autoReconnect());
             QVERIFY(panel(window)->choice().reconnect);
+            window.close();
+        }
+    }
+
+    /* Щелчок по заголовку имени в дереве сигналов: А-Я, Я-А, как в схеме; выбор переживает перезапуск. */
+    void signalTreeNameSortByHeader()
+    {
+        {
+            um::MainWindow window;
+            auto *tree = window.findChild<QTreeView *>(QStringLiteral("signalTree"));
+            QHeaderView *header = tree->header();
+
+            window.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+            const auto click = [header](const int section) {
+                const QPoint at(header->sectionViewportPosition(section) + 10, header->height() / 2);
+
+                QTest::mouseClick(header->viewport(), Qt::LeftButton, Qt::NoModifier, at);
+            };
+
+            QCOMPARE(window.signalSort(), um::NameSort::Schema);
+            QVERIFY(!header->isSortIndicatorShown());
+
+            click(um::SignalTreeModel::ColName);
+            QCOMPARE(window.signalSort(), um::NameSort::Ascending);
+            QVERIFY(header->isSortIndicatorShown());
+            QCOMPARE(header->sortIndicatorOrder(), Qt::AscendingOrder);
+
+            click(um::SignalTreeModel::ColName);
+            QCOMPARE(window.signalSort(), um::NameSort::Descending);
+            QCOMPARE(header->sortIndicatorOrder(), Qt::DescendingOrder);
+
+            click(um::SignalTreeModel::ColName);
+            QCOMPARE(window.signalSort(), um::NameSort::Schema);
+            QVERIFY(!header->isSortIndicatorShown());
+
+            /* Щелчок по другой колонке порядок не трогает. */
+            click(um::SignalTreeModel::ColType);
+            QCOMPARE(window.signalSort(), um::NameSort::Schema);
+
+            click(um::SignalTreeModel::ColName);
+            window.close();
+        }
+
+        {
+            um::MainWindow window;
+            auto *tree = window.findChild<QTreeView *>(QStringLiteral("signalTree"));
+
+            QCOMPARE(window.signalSort(), um::NameSort::Ascending);
+            QVERIFY(tree->header()->isSortIndicatorShown());
             window.close();
         }
     }
