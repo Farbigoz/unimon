@@ -2681,7 +2681,7 @@ private slots:
         view.show();
         QVERIFY(QTest::qWaitForWindowExposed(&view));
 
-        QSignalSpy changed(&view, &WaveformView::bookmarksChanged);
+        QSignalSpy changed(view.marks(), &MarkStore::changed);
 
         /* Точка на сигнале. */
         const int point = view.addPointMark(3000000, QStringLiteral("T/G/U"), QStringLiteral("странно"));
@@ -2734,7 +2734,7 @@ private slots:
         hidden.visible = false;
         view.marks()->update(hidden);
         view.setView(0, 1000000);
-        QVERIFY(view.gotoBookmark(true));
+        QVERIFY(view.gotoMark(true));
         QCOMPARE(view.viewStart() + view.viewSpan() / 2, TimeUs(4000000));
         view.grab();
     }
@@ -2751,24 +2751,24 @@ private slots:
         QCOMPARE(a.marks(), &store);
 
         /* Метка, поставленная на одном графике, есть и на другом. */
-        QSignalSpy changed(&b, &WaveformView::bookmarksChanged);
+        QSignalSpy changed(&store, &MarkStore::changed);
 
-        a.addBookmark(1000, QStringLiteral("общая"));
+        a.addPointMark(1000, QString(), QStringLiteral("общая"));
         QCOMPARE(changed.count(), 1);
-        QCOMPARE(b.bookmarks().size(), 1);
+        QCOMPARE(b.marks()->marks().size(), 1);
 
         /* Общее хранилище график при сбросе реестра не стирает, своё - стирает. */
         WaveformView own(&f.registry);
 
-        own.addBookmark(1000, QStringLiteral("своя"));
+        own.addPointMark(1000, QString(), QStringLiteral("своя"));
         f.registry.reset();
         QCOMPARE(store.marks().size(), 1);
-        QCOMPARE(own.bookmarks().size(), 0);
+        QCOMPARE(own.marks()->marks().size(), 0);
 
         /* nullptr возвращает графику собственное хранилище. */
         a.setMarks(nullptr);
         QVERIFY(a.marks() != &store);
-        QCOMPARE(a.bookmarks().size(), 0);
+        QCOMPARE(a.marks()->marks().size(), 0);
     }
 
     void rightButtonMenuAndKeysPlaceCursorsAndMarks()
@@ -3927,7 +3927,7 @@ private slots:
         PlotTab tab(&f.registry);
         WaveformView &view = *tab.view();
         InputShield shield(&view);
-        QSignalSpy changed(&view, &WaveformView::bookmarksChanged);
+        QSignalSpy changed(view.marks(), &MarkStore::changed);
 
         f.add(QStringLiteral("A"), ValueKind::Enum, 1, 2);
         view.addSignals({QStringLiteral("T/G/A")});
@@ -3938,10 +3938,10 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(&tab));
 
         /* По времени, независимо от порядка добавления. */
-        QCOMPARE(view.addBookmark(7000000, QStringLiteral("конец")), 0);
-        QCOMPARE(view.addBookmark(3000000, QStringLiteral("начало")), 0);
-        QCOMPARE(view.bookmarks().size(), 2);
-        QCOMPARE(view.bookmarks()[1].label, QStringLiteral("конец"));
+        QVERIFY(view.addPointMark(7000000, QString(), QStringLiteral("конец")) > 0);
+        QVERIFY(view.addPointMark(3000000, QString(), QStringLiteral("начало")) > 0);
+        QCOMPARE(view.marks()->marks().size(), 2);
+        QCOMPARE(view.marks()->marks()[1].text, QStringLiteral("конец"));
         QCOMPARE(changed.count(), 2);
 
         /* Ctrl+стрелки: окно серединой на закладку, слежение выключено. */
@@ -3965,12 +3965,12 @@ private slots:
         view.placeCursorAt(0, 5000000);
         answerInputDialog(QStringLiteral("пуск"));
         sendKey(view, Qt::Key_B);
-        QCOMPARE(view.bookmarks().size(), 3);
-        QCOMPARE(view.bookmarks()[1].time, TimeUs(5000000));
-        QCOMPARE(view.bookmarks()[1].label, QStringLiteral("пуск"));
+        QCOMPARE(view.marks()->marks().size(), 3);
+        QCOMPARE(view.marks()->marks()[1].start, TimeUs(5000000));
+        QCOMPARE(view.marks()->marks()[1].text, QStringLiteral("пуск"));
 
         /* Двойной щелчок по шкале - закладка там (подпись можно не давать), X1 остаётся, где был. */
-        view.addBookmark(5100000, QStringLiteral("очень длинная подпись, которая не помещается до соседа"));
+        view.addPointMark(5100000, QString(), QStringLiteral("очень длинная подпись, которая не помещается до соседа"));
 
         const int x = kNameWidth + 800;
         const TimeUs at = timeAtX(view, x);
@@ -3983,9 +3983,9 @@ private slots:
 
         TimeUs t = 0;
 
-        QCOMPARE(view.bookmarks().size(), 5);
-        QCOMPARE(view.bookmarks()[4].time, at);
-        QVERIFY(view.bookmarks()[4].label.isEmpty());
+        QCOMPARE(view.marks()->marks().size(), 5);
+        QCOMPARE(view.marks()->marks()[4].start, at);
+        QVERIFY(view.marks()->marks()[4].text.isEmpty());
         QVERIFY(view.cursor(0, &t));
         QCOMPARE(t, TimeUs(5000000));
 
@@ -4005,7 +4005,7 @@ private slots:
         chooseMenuItem(QStringLiteral("Удалить"));
         sendPress(view, QPoint(x + 2, 6), Qt::RightButton);
         sendRelease(view, QPoint(x + 2, 6), Qt::RightButton);
-        QTRY_COMPARE(view.bookmarks().size(), 4);
+        QTRY_COMPARE(view.marks()->marks().size(), 4);
         QVERIFY(!view.cursor(1));
 
         /* Правая кнопка по шкале мимо флажков по-прежнему ставит X2. */
@@ -4013,14 +4013,17 @@ private slots:
         sendRelease(view, QPoint(kNameWidth + 50, 20), Qt::RightButton);
         QVERIFY(view.cursor(1));
 
-        view.renameBookmark(0, QStringLiteral("старт"));
-        QCOMPARE(view.bookmarks()[0].label, QStringLiteral("старт"));
-        view.removeBookmark(0);
-        QCOMPARE(view.bookmarks().size(), 3);
+        Mark renamed = view.marks()->marks()[0];
+
+        renamed.text = QStringLiteral("старт");
+        view.marks()->update(renamed);
+        QCOMPARE(view.marks()->marks()[0].text, QStringLiteral("старт"));
+        view.marks()->remove(view.marks()->marks()[0].id);
+        QCOMPARE(view.marks()->marks().size(), 3);
 
         /* Новый захват: закладки снимаются, как курсоры. */
         f.registry.reset();
-        QVERIFY(view.bookmarks().isEmpty());
+        QVERIFY(view.marks()->marks().isEmpty());
         QVERIFY(!view.cursor(0));
     }
 
@@ -4048,7 +4051,7 @@ private slots:
         view.setView(0, 10000000);
         view.placeCursorAt(0, 2500000);
         view.placeCursorAt(1, 5500000);
-        view.addBookmark(8000000, QStringLiteral("метка"));
+        view.addPointMark(8000000, QString(), QStringLiteral("метка"));
         tab.show();
         QVERIFY(QTest::qWaitForWindowExposed(&tab));
 

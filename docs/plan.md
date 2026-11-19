@@ -4,9 +4,9 @@
 
 ## 1. Мелкая чистка
 
-- [ ] Убрать «Старт» и «Стоп» из панели «Источники». Остаются на верхней панели и в меню «Захват» с клавишами F5 / Shift+F5. Действия переезжают из `SourcesPanel` в `MainWindow`; панель отдаёт только выбор источников (`SourcesPanel::start/stop` → вызов из окна).
-- [ ] Убрать `Bookmark` и `bookmarks()/addBookmark/removeBookmark/renameBookmark/gotoBookmark` из `WaveformView`. Старые закладки из `.unimon`, если они там бывают, переводятся в метки в `workspace.cpp` при чтении, а не в виджете.
-- [ ] README: поправить описание панели источников.
+- [x] Убрать «Старт» и «Стоп» из панели «Источники». Остаются на верхней панели и в меню «Захват» с клавишами F5 / Shift+F5. Действия переезжают из `SourcesPanel` в `MainWindow`; панель отдаёт только выбор источников (`SourcesPanel::start/stop` → вызов из окна).
+- [x] Убрать `Bookmark` и `bookmarks()/addBookmark/removeBookmark/renameBookmark/gotoBookmark` из `WaveformView`. Старые закладки из `.unimon`, если они там бывают, переводятся в метки в `workspace.cpp` при чтении, а не в виджете.
+- [x] README: описание панели источников менять не пришлось (кнопки «Старт» и «Стоп» по-прежнему на верхней панели).
 
 ## 2. Разбить `waveformview.cpp` (4745 строк)
 

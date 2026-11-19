@@ -19,7 +19,6 @@
 #include <QScrollBar>
 #include <QSignalBlocker>
 #include <QSpinBox>
-#include <QToolButton>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
@@ -97,19 +96,6 @@ SourcesPanel::SourcesPanel(Engine *engine, QWidget *parent) : QWidget(parent), m
     m_stop->setShortcut(QKeySequence(Qt::SHIFT | Qt::Key_F5));
     m_start->setToolTip(QStringLiteral("Старт (F5)\nНачать приём с отмеченных источников"));
     m_stop->setToolTip(QStringLiteral("Стоп (Shift+F5)\nОстановить приём; принятое остаётся на графиках"));
-
-    auto *buttons = new QHBoxLayout;
-
-    for (QAction *action : {m_start, m_stop}) {
-        auto *button = new QToolButton;
-
-        button->setDefaultAction(action);
-        button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-        buttons->addWidget(button);
-    }
-
-    buttons->addStretch(1);
-    layout->addLayout(buttons);
 
     auto *status = new ElidedLabel;
 

@@ -377,8 +377,8 @@ struct WaveformView::Colors {
     QColor dropLine;
     QColor hoverLine;
     QColor selection;
-    QColor bookmark;
-    QColor bookmarkText;
+    QColor mark;
+    QColor markText;
     QColor agentMark; // метки агента
     const QColor *palette;
 };
@@ -524,10 +524,7 @@ WaveformView::WaveformView(Registry *registry, QWidget *parent) : QWidget(parent
 
     m_ownMarks = new MarkStore(this);
     m_marks = m_ownMarks;
-    connect(m_marks, &MarkStore::changed, this, [this] {
-        update();
-        emit bookmarksChanged();
-    });
+    connect(m_marks, &MarkStore::changed, this, [this] { update(); });
 
     m_scroll = new QScrollBar(Qt::Vertical, this);
     m_scroll->setSingleStep(kRowHeight);
@@ -2009,7 +2006,7 @@ void WaveformView::paintEvent(QPaintEvent *)
 
     const QRect plot = plotRect();
     const Colors &c = colors();
-    const QVector<Flag> flags = bookmarkFlags();
+    const QVector<Flag> flags = markFlags();
 
     p.fillRect(rect(), c.background);
     p.fillRect(0, kRuler, nameWidth(), height() - kRuler, c.panel);
@@ -2698,7 +2695,7 @@ void WaveformView::drawCursors(QPainter &p, const QRect &plot, const QVector<Fla
         const QFontMetrics fm(p.font());
 
         for (const Flag &flag : flags) {
-            const QColor base = flag.agent ? c.agentMark : c.bookmark;
+            const QColor base = flag.agent ? c.agentMark : c.mark;
             QColor line = base;
             QColor band = base;
 
@@ -2724,7 +2721,7 @@ void WaveformView::drawCursors(QPainter &p, const QRect &plot, const QVector<Fla
             p.fillRect(flag.plate, base);
 
             if (!flag.text.isEmpty()) {
-                p.setPen(c.bookmarkText);
+                p.setPen(c.markText);
                 drawTextLine(p, fm, flag.plate.adjusted(3, 0, 0, 0), flag.text);
             }
 
@@ -2803,7 +2800,7 @@ void WaveformView::drawCursors(QPainter &p, const QRect &plot, const QVector<Fla
     p.restore();
 }
 
-QVector<WaveformView::Flag> WaveformView::bookmarkFlags() const
+QVector<WaveformView::Flag> WaveformView::markFlags() const
 {
     QVector<Flag> flags;
     const QVector<Mark> &marks = m_marks->marks();
@@ -2874,7 +2871,7 @@ QVector<WaveformView::Flag> WaveformView::bookmarkFlags() const
 
 int WaveformView::flagAt(const QPoint &pos) const
 {
-    for (const Flag &flag : bookmarkFlags()) {
+    for (const Flag &flag : markFlags()) {
         /* Флажок и древко на шкале: в узкий флажок без подписи попасть иначе трудно. */
         if (flag.plate.adjusted(-3, 0, 0, 0).contains(pos)
             || (qAbs(pos.x() - flag.x) <= 3 && pos.y() >= 0 && pos.y() < kRuler)) {
@@ -3127,7 +3124,7 @@ void WaveformView::mousePressEvent(QMouseEvent *event)
 
         /* Левая кнопка по самому флажку выбирает метку в списке меток; курсор при этом ставится как обычно. */
         if (event->button() == Qt::LeftButton) {
-            for (const Flag &f : bookmarkFlags()) {
+            for (const Flag &f : markFlags()) {
                 if (f.plate.contains(pos)) {
                     emit markActivated(f.id);
                     break;
@@ -3138,9 +3135,9 @@ void WaveformView::mousePressEvent(QMouseEvent *event)
         if (flag >= 0) {
             cancelDrags();
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-            showBookmarkMenu(flag, event->globalPosition().toPoint());
+            showMarkMenu(flag, event->globalPosition().toPoint());
 #else
-            showBookmarkMenu(flag, event->globalPos());
+            showMarkMenu(flag, event->globalPos());
 #endif
             return;
         }
@@ -3695,7 +3692,7 @@ void WaveformView::keyPressEvent(QKeyEvent *event)
         const bool forward = event->key() == Qt::Key_Right;
 
         if (ctrl) {
-            gotoBookmark(forward);
+            gotoMark(forward);
         } else {
             stepToChange(forward, shift ? 1 : 0);
         }
@@ -3722,7 +3719,7 @@ void WaveformView::keyPressEvent(QKeyEvent *event)
     if (event->key() == Qt::Key_B && !ctrl && !alt) {
         const TimeUs at = m_cursorSet[0] ? m_cursor[0] : (m_hover ? m_hoverTime : m_viewStart + m_viewSpan / 2);
 
-        promptBookmark(at);
+        promptPointMark(at);
         return;
     }
 
@@ -3745,7 +3742,7 @@ void WaveformView::mouseDoubleClickEvent(QMouseEvent *event)
         setResizeCursor(false);
         updateStatus();
         update();
-        promptBookmark(at);
+        promptPointMark(at);
         return;
     }
 
@@ -4357,27 +4354,8 @@ void WaveformView::setMarks(MarkStore *marks)
 
     disconnect(m_marks, nullptr, this, nullptr);
     m_marks = next;
-    connect(m_marks, &MarkStore::changed, this, [this] {
-        update();
-        emit bookmarksChanged();
-    });
+    connect(m_marks, &MarkStore::changed, this, [this] { update(); });
     update();
-    emit bookmarksChanged();
-}
-
-QVector<Bookmark> WaveformView::bookmarks() const
-{
-    QVector<Bookmark> result;
-
-    for (const Mark &mark : m_marks->marks()) {
-        Bookmark bookmark;
-
-        bookmark.time = mark.start;
-        bookmark.label = mark.text;
-        result.append(bookmark);
-    }
-
-    return result;
 }
 
 int WaveformView::addPointMark(const TimeUs time, const QString &signal, const QString &text)
@@ -4413,40 +4391,7 @@ int WaveformView::addIntervalMark(const QString &text)
     return m_marks->add(mark);
 }
 
-int WaveformView::addBookmark(const TimeUs time, const QString &label)
-{
-    const int id = addPointMark(time, QString(), label);
-    const QVector<Mark> &marks = m_marks->marks();
-
-    for (int i = 0; i < marks.size(); i++) {
-        if (marks[i].id == id) {
-            return i;
-        }
-    }
-
-    return -1;
-}
-
-void WaveformView::removeBookmark(const int index)
-{
-    if (index >= 0 && index < m_marks->marks().size()) {
-        m_marks->remove(m_marks->marks()[index].id);
-    }
-}
-
-void WaveformView::renameBookmark(const int index, const QString &label)
-{
-    if (index < 0 || index >= m_marks->marks().size()) {
-        return;
-    }
-
-    Mark mark = m_marks->marks()[index];
-
-    mark.text = label;
-    m_marks->update(mark);
-}
-
-bool WaveformView::gotoBookmark(const bool forward)
+bool WaveformView::gotoMark(const bool forward)
 {
     const QVector<Mark> &marks = m_marks->marks();
     const TimeUs centre = m_viewStart + m_viewSpan / 2;
@@ -4544,7 +4489,7 @@ bool WaveformView::measureMark(const int id)
     return true;
 }
 
-void WaveformView::promptBookmark(const TimeUs time)
+void WaveformView::promptPointMark(const TimeUs time)
 {
     promptPointMark(time, QString());
 }
@@ -4619,7 +4564,7 @@ QMenu *WaveformView::createPlotMenu(const QPoint &pos, const bool snap)
     return menu;
 }
 
-void WaveformView::showBookmarkMenu(const int index, const QPoint &globalPos)
+void WaveformView::showMarkMenu(const int index, const QPoint &globalPos)
 {
     if (index < 0 || index >= m_marks->marks().size()) {
         return;

@@ -1154,7 +1154,7 @@ private slots:
 
         const int id = w.engine()->marks()->add(mark);
 
-        QCOMPARE(first->view()->bookmarks().size(), 1);
+        QCOMPARE(first->view()->marks()->marks().size(), 1);
 
         /* Строка в панели переносит текущий график к метке. */
         second->view()->setFollow(false);

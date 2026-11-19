@@ -144,12 +144,6 @@ bool valueMatches(const SignalInfo &signal, const ValueQuery &query, qint64 valu
 bool findValueStart(const TraceReader &reader, const SignalInfo &signal, const ValueQuery &query, TimeUs from,
                     bool forward, bool inclusive, TimeUs &found);
 
-/* Метка-точка в прежнем виде: момент и подпись. Сами метки лежат в MarkStore, см. WaveformView::marks(). */
-struct Bookmark {
-    TimeUs time = 0;
-    QString label;
-};
-
 /*
  * Где пишется подпись полосы box в видимой части visible: от левого края видимого
  * (с отступом), а не от начала полосы, если оно ушло влево за край; справа - не
@@ -363,19 +357,11 @@ public:
      */
     QMenu *createPlotMenu(const QPoint &pos, bool snap);
 
-    /* Метки как точки в прежнем виде, по возрастанию времени: номер в списке - номер в marks()->marks(). */
-    QVector<Bookmark> bookmarks() const;
-
-    /* Добавляет метку-точку без сигнала; возвращает её номер в bookmarks(). */
-    int addBookmark(TimeUs time, const QString &label);
-    void removeBookmark(int index);
-    void renameBookmark(int index, const QString &label);
-
     /*
      * Окно - серединой на ближайшую метку правее (forward) или левее середины
      * окна, слежение выключается. false, если такой метки нет. Скрытые метки пропускаются.
      */
-    bool gotoBookmark(bool forward);
+    bool gotoMark(bool forward);
 
     /* Тема графика: true - тёмная (по умолчанию), false - светлая. */
     bool darkTheme() const { return m_dark; }
@@ -388,7 +374,6 @@ signals:
     void followChanged(bool on);
     void statusChanged(const QString &text);
     void tracesChanged();
-    void bookmarksChanged();
 
     /* Метку выбрали на графике (щелчок по флажку): список меток выделяет её у себя. */
     void markActivated(int id);
@@ -570,12 +555,12 @@ private:
         QString text;
     };
 
-    QVector<Flag> bookmarkFlags() const;
+    QVector<Flag> markFlags() const;
     int flagAt(const QPoint &pos) const;
-    void promptBookmark(TimeUs time);
+    void promptPointMark(TimeUs time);
     void promptPointMark(TimeUs time, const QString &signal);
     void promptIntervalMark();
-    void showBookmarkMenu(int index, const QPoint &globalPos);
+    void showMarkMenu(int index, const QPoint &globalPos);
 
     void finishSelection(int x);
 
