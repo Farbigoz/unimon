@@ -59,7 +59,24 @@ class TestPlayer : public QObject
 {
     Q_OBJECT
 
+private:
+    /* Каждая проверка идёт дважды: файл целиком и по участкам (индекс, контрольные точки) - итог один. */
+    static void setMode(Player &player)
+    {
+        QFETCH_GLOBAL(bool, byParts);
+
+        player.setArchiveMode(byParts ? Player::ArchiveMode::ByParts : Player::ArchiveMode::Whole);
+    }
+
 private slots:
+    void initTestCase_data()
+    {
+        QTest::addColumn<bool>("byParts");
+
+        QTest::newRow("целиком") << false;
+        QTest::newRow("по участкам") << true;
+    }
+
     void stateAtPosition()
     {
         QTemporaryDir dir;
@@ -67,6 +84,8 @@ private slots:
         QSignalSpy cleared(&player, &StateView::cleared);
         QSignalSpy added(&player, &StateView::signalAdded);
         QString error;
+
+        setMode(player);
 
         QVERIFY2(player.open(writeFile(dir.filePath(QStringLiteral("p.umrec"))), &error), qPrintable(error));
 
@@ -122,6 +141,8 @@ private slots:
         QTemporaryDir dir;
         Player player;
 
+        setMode(player);
+
         QVERIFY(player.open(writeFile(dir.filePath(QStringLiteral("p.umrec")))));
 
         const QVector<Player::DeviceTimeline> lines = player.timeline();
@@ -163,6 +184,8 @@ private slots:
         QSignalSpy finished(&player, &Player::finished);
         QSignalSpy positions(&player, &Player::positionChanged);
 
+        setMode(player);
+
         QVERIFY(player.open(writeFile(dir.filePath(QStringLiteral("p.umrec")))));
 
         /* Перемотка через перезапуск его не сообщает. */
@@ -198,6 +221,8 @@ private slots:
         const QString junk = dir.filePath(QStringLiteral("junk.umrec"));
         QFile f(junk);
 
+        setMode(player);
+
         QVERIFY(f.open(QIODevice::WriteOnly));
         f.write("not a capture");
         f.close();
@@ -228,6 +253,8 @@ private slots:
         testcapture::Stream stream;
         Player player;
         QString error;
+
+        setMode(player);
 
         /* Архив нарезан хостом: b начат там, где кончился a; схема - только в a. */
         QVERIFY(writeCapture(a, kStart, kWall, stream.schema(kStart, kSec) + stream.data(kStart, kStart + 10 * kSec, kSec)));
@@ -288,6 +315,8 @@ private slots:
         QString error;
         const QString csv = dir.filePath(QStringLiteral("p.csv"));
         CsvExportOptions options;
+
+        setMode(player);
 
         options.signalPaths = QStringList({kState});
         options.form = CsvForm::Long;

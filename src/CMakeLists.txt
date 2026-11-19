@@ -63,6 +63,8 @@ add_library(unimon_io STATIC
     unimon/io/archivefolder.h
     unimon/io/partindex.cpp
     unimon/io/partindex.h
+    unimon/io/archivereader.cpp
+    unimon/io/archivereader.h
     unimon/io/sourceset.cpp
     unimon/io/sourceset.h
 )
@@ -100,7 +102,7 @@ if(UNIMON_BUILD_UI OR UNIMON_BUILD_TOOLS)
         unimon/agent/mcpserver.cpp
         unimon/agent/mcpserver.h
     )
-    target_link_libraries(unimon_agent PUBLIC ${UNIMON_QT}::Core ${UNIMON_QT}::Network unimon_core)
+    target_link_libraries(unimon_agent PUBLIC ${UNIMON_QT}::Core ${UNIMON_QT}::Network unimon_io)
     set_target_properties(unimon_agent PROPERTIES AUTOMOC ON)
     unimon_setup_target(unimon_agent)
 endif()

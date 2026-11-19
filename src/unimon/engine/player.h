@@ -4,10 +4,15 @@
  * Воспроизведение архива для программы-хоста: то же состояние модулей, что
  * отдаёт живой Monitor (StateView), только на выбранной позиции файла.
  *
- * Файл (.umrec, например записанный Monitor::startArchive) читается целиком при
- * open(): дальше состояние на любой позиции находится поиском по истории, поэтому
- * перемотка в любую сторону мгновенная. Позиция - мкс от начала файла; ноль по
- * календарю - originWallMs().
+ * Небольшой архив (.umrec, например записанный Monitor::startArchive) читается
+ * целиком при open(): дальше состояние на любой позиции находится поиском по
+ * истории, поэтому перемотка в любую сторону мгновенная. Большой архив (папка
+ * за месяцы) читается по участкам (ArchiveReader, io/archivereader.h): при
+ * open() - только индексы частей, на позиции держится подробный участок вокруг
+ * неё; переход к любому моменту - контрольная точка не дальше минуты до него и
+ * разбор вперёд, при воспроизведении участок продолжается. Состояние на позиции
+ * в обоих способах одно и то же (см. setArchiveMode). Позиция - мкс от начала
+ * файла; ноль по календарю - originWallMs().
  *
  * Что сообщается:
  *   - после open(): cleared(), затем deviceAdded и signalAdded для всего, что есть
@@ -20,8 +25,9 @@
  * Пропадание поля по смене схемы при воспроизведении не сообщается: сигналы файла
  * есть всё время.
  *
- * Живёт в потоке хоста; open() разбирает файл в этом же потоке (час захвата -
- * порядка секунд). Подробное описание - docs/library.md.
+ * Живёт в потоке хоста; open() разбирает файл (по участкам - строит недостающие
+ * индексы частей) в этом же потоке: час захвата - порядка секунд, у архива с
+ * индексами - доли секунды. Подробное описание - docs/library.md.
  */
 
 #include "unimon/core/csvexport.h"
@@ -29,11 +35,13 @@
 #include "unimon/core/marks.h"
 #include "unimon/core/registry.h"
 #include "unimon/engine/stateview.h"
+#include "unimon/io/archivereader.h"
 
 #include <QElapsedTimer>
 #include <QStringList>
 #include <QTimer>
 
+#include <memory>
 #include <vector>
 
 namespace um {
@@ -55,7 +63,17 @@ public:
         QVector<TimeUs> restarts;    // моменты перезапуска
     };
 
+    /* Как открывать архив. */
+    enum class ArchiveMode {
+        Auto,    // по участкам, если файлы вместе больше kWholeLimitBytes и индексы есть или построились; иначе целиком
+        Whole,   // целиком в память, как раньше
+        ByParts, // по участкам (ArchiveReader)
+    };
+
+    static constexpr qint64 kWholeLimitBytes = qint64(256) * 1024 * 1024;
+
     explicit Player(QObject *parent = nullptr);
+    ~Player() override;
 
     /*
      * Открывает файл и встаёт на его начало (воспроизведение на паузе). false и
@@ -84,8 +102,27 @@ public:
     /* Все открытые файлы по времени. */
     QStringList files() const { return m_files; }
 
-    /* Замечание к файлу (оборван, метки не прочитаны); пусто, если всё в порядке. */
+    /* Замечание к файлу (оборван, метки не прочитаны, части без индекса); пусто, если всё в порядке. */
     QString fileNote() const { return m_fileNote; }
+
+    /*
+     * Способ открытия следующих архивов; по умолчанию Auto. По участкам open()
+     * строит недостающие индексы частей (.umidx рядом с ними; архивы, записанные
+     * Monitor, их уже имеют), history(), nextChange(), exportCsv() разбирают
+     * нужный участок по запросу, packets и lostPackets у устройств - за весь
+     * архив по индексам.
+     */
+    void setArchiveMode(ArchiveMode mode) { m_mode = mode; }
+    ArchiveMode archiveMode() const { return m_mode; }
+
+    /* Настройки чтения по участкам (индексы, кэш); для следующих open(). */
+    void setArchiveOptions(const ArchiveOptions &options) { m_archiveOptions = options; }
+
+    /* Открытый архив читается по участкам. */
+    bool isByParts() const { return m_reader != nullptr; }
+
+    /* Читатель открытого по участкам архива (весь период, сводка, участки); иначе nullptr. */
+    std::shared_ptr<const ArchiveReader> archive() const { return m_reader; }
 
     /*
      * Метки и описание из файла меток рядом с архивом. У архива из нескольких
@@ -152,14 +189,45 @@ signals:
     void finished();
 
 private:
+    /* Устройство, о котором сообщено хосту. */
+    struct Device {
+        QString name;
+        QString origin;
+        int archiveId = -1; // номер у читателя архива (по участкам); -1 - сегменты и счёт из реестра
+    };
+
+    /* Сигнал, о котором сообщено хосту, и показанное значение. */
+    struct Shown {
+        QString path;
+        int id = -1;        // номер в текущем реестре (целиком - реестр файла, по участкам - участка)
+        bool valid = false; // показанный отсчёт: есть ли и его время и значение
+        TimeUs pc = 0;
+        qint64 value = 0;
+    };
+
+    void openByParts(const std::shared_ptr<ArchiveReader> &reader);
+
+    /* Общее после разбора: файлы, метки, устройства и сигналы, значения на позиции 0. */
+    void finishOpen(const QVector<CapturePart> &parts, qint64 originWallMs, const QString &note);
+
     /* Переносит состояние на позицию to; played - позиция прошла путь от from воспроизведением. */
     void moveTo(TimeUs to, bool played);
     void onTick();
 
+    /* По участкам: участок, в котором есть позиция to (продолжить при воспроизведении или загрузить). */
+    void ensureWindow(TimeUs to, bool played);
+
+    /* Реестр, из которого берутся значения: файла целиком или текущего участка. */
+    const Registry &current() const;
+
+    /* Номера сигналов и устройств в текущем реестре; новые сигналы и устройства участка - в delta. */
+    void bindCurrent(Delta *delta);
+
     /* Последний отсчёт истории с временем не позже t; -1, если такого нет. */
     static int indexAt(const SignalSeries &series, TimeUs t);
 
-    DeviceState deviceAt(int id, TimeUs t) const;
+    const QVector<ClockSegment> &segmentsOf(int device) const;
+    DeviceState deviceAt(int device, TimeUs t) const;
     TimeUs timeoutFor(const QString &device) const { return m_deviceTimeout.value(device, m_timeout); }
 
     Registry m_registry;
@@ -167,6 +235,15 @@ private:
     MarkStore m_marks;
     QStringList m_files;
     QString m_fileNote;
+
+    ArchiveMode m_mode = ArchiveMode::Auto;
+    ArchiveOptions m_archiveOptions;
+    std::shared_ptr<ArchiveReader> m_reader;
+    std::unique_ptr<ArchiveWindow> m_window;
+    quint64 m_generation = 0;      // меняется с каждым новым участком
+    quint64 m_boundGeneration = 0; // участок, к которому привязаны номера в m_shown и m_deviceIds
+    int m_boundSignals = -1;
+    int m_boundDevices = -1;
 
     TimeUs m_duration = 0;
     TimeUs m_position = 0;
@@ -179,8 +256,11 @@ private:
     TimeUs m_timeout = 3000000;
     QHash<QString, TimeUs> m_deviceTimeout;
 
-    std::vector<int> m_index;   // по номеру сигнала: показанный отсчёт истории
-    QVector<LinkState> m_links; // по номеру устройства
+    std::vector<Shown> m_shown;  // сигналы в порядке сообщения хосту
+    QHash<QString, int> m_shownByPath;
+    QVector<Device> m_devices;  // устройства в порядке сообщения хосту
+    QVector<int> m_deviceIds;   // по устройству: номер в текущем реестре или -1
+    QVector<LinkState> m_links; // по устройству
 };
 
 } // namespace um

@@ -27,6 +27,7 @@
 #include "unimon/core/marks.h"
 #include "unimon/core/registry.h"
 #include "unimon/io/archivefolder.h"
+#include "unimon/io/archivereader.h"
 #include "unimon/io/recorder.h"
 
 #include <QLockFile>
@@ -203,6 +204,20 @@ public:
     bool openCaptures(const QStringList &paths, QString *error = nullptr);
 
     /*
+     * Открывает большой архив по участкам (ArchiveReader): индексы частей
+     * (недостающие строятся, progress - ход и отмена) и весь период, без разбора
+     * данных. Реестр остаётся пустым: подробные участки грузят по запросу
+     * (archive()->loadWindow, ArchiveWindowLoader). Метки и файлы - как у
+     * openCaptures; одним файлом такой архив не сохраняется. Если архив не
+     * открылся или прервано, текущее состояние не меняется.
+     */
+    bool openArchive(const QStringList &paths, const ArchiveOptions &options = ArchiveOptions(),
+                     const IndexProgress &progress = IndexProgress(), QString *error = nullptr);
+
+    /* Архив, открытый openArchive; иначе nullptr. */
+    std::shared_ptr<const ArchiveReader> archive() const { return m_archive; }
+
+    /*
      * Копирует захват в файл; идущий захват при этом продолжается. Захват из
      * нескольких файлов пишется одним файлом (writeMergedCapture) вместе с общим
      * файлом меток, и дальше он - захват из этого одного файла. Захват в папку
@@ -249,6 +264,9 @@ private:
     /* Пишет метки в файл path; пустое хранилище файл убирает, чтобы не оставлять чужих меток. */
     bool writeMarks(const QString &path, QString *error);
 
+    /* Метки открытого захвата из файлов меток рядом с его файлами (m_parts, m_capturePath). */
+    void loadCaptureMarks();
+
     /* Сохраняет захват из нескольких файлов одним файлом path и переходит на него. */
     bool saveMerged(const QString &path, QString &error);
 
@@ -274,6 +292,7 @@ private:
     QString m_tempPath;
     QString m_capturePath;
     QVector<CapturePart> m_parts; // файлы открытого захвата
+    std::shared_ptr<ArchiveReader> m_archive; // архив, открытый по участкам
     QString m_recordError;
     QString m_captureNote;
 

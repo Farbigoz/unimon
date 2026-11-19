@@ -228,6 +228,7 @@ void Engine::beginCapture(const TimeUs originMono, const QString &recordError)
     m_saved = false;
     m_capturePath.clear();
     m_parts.clear();
+    m_archive.reset();
     m_recordError = recordError;
     m_captureNote.clear();
     m_marksPath.clear();
@@ -445,6 +446,7 @@ void Engine::clearCapture()
     m_startWallMs = 0;
     m_capturePath.clear();
     m_parts.clear();
+    m_archive.reset();
     m_recordError.clear();
     m_captureNote.clear();
     m_marksPath.clear();
@@ -505,6 +507,18 @@ bool Engine::openCaptures(const QStringList &paths, QString *error)
     }
 
     m_state = CaptureState::File;
+    m_archive.reset();
+
+    loadCaptureMarks();
+
+    emit captureChanged();
+
+    return true;
+}
+
+void Engine::loadCaptureMarks()
+{
+    const bool several = m_parts.size() > 1;
 
     /* Метки открытого захвата - из файла рядом с ним; дальше они туда же и пишутся. */
     m_marksPath.clear();
@@ -542,6 +556,42 @@ bool Engine::openCaptures(const QStringList &paths, QString *error)
 
         m_marksQuiet = false;
     }
+}
+
+bool Engine::openArchive(const QStringList &paths, const ArchiveOptions &options, const IndexProgress &progress,
+                         QString *error)
+{
+    /* Сначала индексы и весь период: не открывшийся архив ничего не меняет. */
+    auto reader = std::make_shared<ArchiveReader>();
+
+    if (!reader->open(paths, options, progress, error)) {
+        return false;
+    }
+
+    stopSources();
+    m_acceptLive = false;
+
+    m_registry.reset();
+    m_ingest.reset(false);
+    m_registry.stopClock(reader->durationUs());
+    m_registry.setOriginWallMs(reader->startWallMs());
+    m_sources->io([this] { m_sources->writer()->forgetSchemas(); });
+
+    m_archive = reader;
+    m_startWallMs = reader->startWallMs();
+    m_parts.clear();
+
+    for (const ArchivePart &part : reader->parts()) {
+        m_parts.append(part.capture);
+    }
+
+    m_capturePath = m_parts.first().path;
+    m_recordError.clear();
+    m_folderCapture = false;
+    m_captureNote = reader->note();
+    m_state = CaptureState::File;
+
+    loadCaptureMarks();
 
     emit captureChanged();
 
@@ -599,6 +649,8 @@ bool Engine::saveCapture(const QString &path, QString *error)
     } else if (m_state != CaptureState::File && !m_recordError.isEmpty()) {
         /* Во временном файле не то, что на экране: только начало захвата, вовсе ничего или прежний захват. */
         text = QStringLiteral("захват записан на диск не целиком (%1)").arg(m_recordError);
+    } else if (m_state == CaptureState::File && m_archive) {
+        text = QStringLiteral("архив открыт по участкам: он уже на диске частями, одним файлом его не сохранить");
     } else if (m_state == CaptureState::File && m_parts.size() > 1) {
         ok = saveMerged(path, text);
     } else {

@@ -207,7 +207,9 @@ private slots:
                                       QStringLiteral("changes"),      QStringLiteral("timeline"),     QStringLiteral("find"),
                                       QStringLiteral("durations"),    QStringLiteral("stats"),        QStringLiteral("list_marks"),
                                       QStringLiteral("add_mark"),     QStringLiteral("update_mark"),  QStringLiteral("remove_mark"),
-                                      QStringLiteral("show"),         QStringLiteral("export_csv")};
+                                      QStringLiteral("show"),         QStringLiteral("export_csv"),
+                                      QStringLiteral("archive_overview"), QStringLiteral("archive_summary"),
+                                      QStringLiteral("load_window")};
 
         QCOMPARE(names, expected);
     }

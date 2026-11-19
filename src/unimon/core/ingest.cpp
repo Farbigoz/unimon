@@ -1,6 +1,7 @@
 #include "unimon/core/ingest.h"
 
 #include <algorithm>
+#include <limits>
 
 namespace um {
 
@@ -117,6 +118,19 @@ void Ingest::State::shift(const TimeUs delta)
             h.pc += delta;
         }
     }
+}
+
+TimeUs Ingest::oldestHeldPc() const
+{
+    TimeUs oldest = std::numeric_limits<TimeUs>::max();
+
+    for (const auto &entry : m_streams) {
+        for (const Held &h : entry.second.held) {
+            oldest = qMin(oldest, h.pc);
+        }
+    }
+
+    return oldest;
 }
 
 Ingest::State Ingest::saveState() const

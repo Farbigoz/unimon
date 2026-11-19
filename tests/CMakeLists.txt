@@ -14,7 +14,7 @@ if(WIN32 AND NOT DEFINED ENV{QT_QPA_PLATFORM})
 endif()
 
 function(unimon_add_test name)
-    add_executable(${name} ${name}.cpp testschema.h testcapture.h)
+    add_executable(${name} ${name}.cpp testschema.h testcapture.h testarchive.h)
     target_link_libraries(${name} PRIVATE ${UNIMON_QT}::Test unimon_ui)
     unimon_setup_target(${name})
     add_test(NAME ${name} COMMAND ${name})
@@ -61,6 +61,7 @@ unimon_add_test(tst_csvexport)
 unimon_add_test(tst_multicapture)
 unimon_add_test(tst_archivefolder)
 unimon_add_test(tst_partindex)
+unimon_add_test(tst_archivereader)
 
 # Тесты окон делят буфер обмена, фокус и указатель мыши: параллельно друг с другом они
 # мешают друг другу (подсказки, ссылки в буфере). С остальными тестами идут параллельно.

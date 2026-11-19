@@ -6,14 +6,18 @@
  * отсчётов легло в историю, сколько времени занимает отрисовка графика на разных
  * масштабах - от всего захвата до одной секунды, во что обходится запись
  * такого потока блоками UMREC2 и индекс файла (.umidx: построение, размер,
- * проверка контрольной точки). Захват на несколько часов делает имитатор:
+ * проверка контрольной точки), чтение по участкам (ArchiveReader: открытие по
+ * индексу, сводка за весь период, участки по минуте, 10 минут и часу в середине,
+ * переходы Player). Захват на несколько часов делает имитатор:
  *
  *   udiag_sim --file big.umrec --hours 4
  *   capture_bench big.umrec
  */
 
 #include "unimon/engine/engine.h"
+#include "unimon/engine/player.h"
 #include "unimon/app/waveformview.h"
+#include "unimon/io/archivereader.h"
 #include "unimon/io/partindex.h"
 #include "unimon/io/recorder.h"
 
@@ -243,6 +247,181 @@ void indexCost(const QString &path, um::Registry *full)
                 differ == 0 ? "yes" : qPrintable(QStringLiteral("NO (%1 differ)").arg(differ)));
 }
 
+/* Участок совпадает с разбором целиком на [from, to): сколько сигналов расходятся (сигналы со сменой вида не считаются). */
+int windowDiffers(const um::Registry &full, const um::Registry &got, const um::TimeUs from, const um::TimeUs to)
+{
+    int differ = 0;
+
+    for (int i = 0; i < full.signalCount(); i++) {
+        const um::SignalInfo &a = full.signal(i);
+        const int id = got.findSignal(a.path);
+        QVector<QPair<um::TimeUs, qint64>> x;
+        QVector<QPair<um::TimeUs, qint64>> y;
+
+        const auto collect = [from, to](const um::SignalSeries &s, QVector<QPair<um::TimeUs, qint64>> &out) {
+            int before = -1;
+
+            for (int k = 0; k < s.size() && s.pcAt(k) < to; k++) {
+                if (s.pcAt(k) < from) {
+                    before = k;
+                } else {
+                    out.append({s.pcAt(k), s.valueAt(k)});
+                }
+            }
+
+            if (before >= 0) {
+                out.prepend({s.pcAt(before), s.valueAt(before)});
+            }
+        };
+
+        collect(a.series, x);
+
+        if (id >= 0 && got.signal(id).kind != a.kind) {
+            continue;
+        }
+
+        if (id >= 0) {
+            collect(got.signal(id).series, y);
+        }
+
+        differ += (x != y) ? 1 : 0;
+    }
+
+    return differ;
+}
+
+/*
+ * Чтение по участкам (ArchiveReader). Индекс строится рядом с файлом, если его
+ * там нет (первое открытие), дальше открытие - по готовому индексу. Сводка за
+ * весь период по всем сигналам, подробные участки в середине: время, сколько
+ * разобрано, память и сверка с разбором целиком (full). И переходы Player по
+ * участкам.
+ */
+void readerCost(const QString &path, const um::Registry *full)
+{
+    QElapsedTimer timer;
+    QString error;
+
+    {
+        um::ArchiveReader first;
+
+        timer.start();
+
+        if (!first.open(QStringList{path}, um::ArchiveOptions(), um::IndexProgress(), &error)) {
+            std::printf("reader    not opened: %s\n", qPrintable(error));
+            return;
+        }
+
+        std::printf("reader    first open %.2f s (index: %d valid, %d built)\n",
+                    static_cast<double>(timer.nsecsElapsed()) / 1e9, first.indexReport().valid, first.indexReport().built);
+    }
+
+    um::ArchiveReader reader;
+
+    timer.restart();
+    reader.open(QStringList{path}, um::ArchiveOptions(), um::IndexProgress(), &error);
+
+    const double openMs = static_cast<double>(timer.nsecsElapsed()) / 1e6;
+    const um::TimeUs duration = reader.durationUs();
+
+    std::printf("reader    open with index %.1f ms: %d parts, %d devices, %d signals, %.2f h; summary in memory by %.0f s\n",
+                openMs, reader.parts().size(), reader.deviceCount(), reader.signalCount(),
+                static_cast<double>(duration) / 3600e6, static_cast<double>(reader.overviewBucketUs()) / 1e6);
+
+    /* Сводка за весь период. */
+    quint64 changes = 0;
+    quint64 stored = 0;
+
+    timer.restart();
+
+    for (int i = 0; i < reader.signalCount(); i++) {
+        changes += um::ArchiveReader::merge(reader.signalSummary(i, 0, duration + 1, reader.overviewBucketUs())).changes;
+    }
+
+    const double byBucketMs = static_cast<double>(timer.nsecsElapsed()) / 1e6;
+
+    timer.restart();
+
+    for (int i = 0; i < reader.signalCount(); i++) {
+        reader.signalSummary(i, 0, duration + 1, 600000000);
+    }
+
+    const double by10Ms = static_cast<double>(timer.nsecsElapsed()) / 1e6;
+
+    timer.restart();
+
+    for (int i = 0; i < reader.signalCount(); i++) {
+        reader.signalTotal(i, duration / 7, duration - duration / 9);
+    }
+
+    const double totalMs = static_cast<double>(timer.nsecsElapsed()) / 1e6;
+
+    for (int i = 0; i < full->signalCount(); i++) {
+        stored += full->signal(i).series.stored();
+    }
+
+    std::printf("summary   whole period, all signals: by %.0f s %.1f ms, by 10 min %.1f ms, totals of an odd period %.1f ms; "
+                "changes %llu (full decode %llu)\n",
+                static_cast<double>(reader.overviewBucketUs()) / 1e6, byBucketMs, by10Ms, totalMs,
+                static_cast<unsigned long long>(changes), static_cast<unsigned long long>(stored));
+
+    /* Подробные участки в середине. */
+    for (const um::TimeUs length : {um::TimeUs(60000000), um::TimeUs(600000000), um::TimeUs(3600000000)}) {
+        const um::TimeUs from = qMax<um::TimeUs>(0, duration / 2 - length / 2);
+        const double before = privateMb();
+
+        timer.restart();
+
+        const std::unique_ptr<um::ArchiveWindow> window = reader.loadWindow(from, from + length, &error);
+        const double ms = static_cast<double>(timer.nsecsElapsed()) / 1e6;
+
+        if (!window) {
+            std::printf("window    not loaded: %s\n", qPrintable(error));
+            continue;
+        }
+
+        quint64 samples = 0;
+
+        for (int i = 0; i < window->registry().signalCount(); i++) {
+            samples += static_cast<quint64>(window->registry().signal(i).series.size());
+        }
+
+        const int differ = windowDiffers(*full, window->registry(), from, from + length);
+
+        std::printf("window    %4.0f min in the middle: %.1f ms, decoded %.1f MB of records from %.0f s before, %llu samples, "
+                    "memory +%.0f MB; same as full decode: %s\n",
+                    static_cast<double>(length) / 60e6, ms, static_cast<double>(window->decodedBytes()) / (1024.0 * 1024.0),
+                    static_cast<double>(from - window->decodeStartUs()) / 1e6, static_cast<unsigned long long>(samples),
+                    privateMb() - before, differ == 0 ? "yes" : qPrintable(QStringLiteral("NO (%1 signals differ)").arg(differ)));
+    }
+
+    /* Player по участкам: открытие и переходы вразброс. */
+    um::Player player;
+    QVector<double> seeks;
+
+    player.setArchiveMode(um::Player::ArchiveMode::ByParts);
+    timer.restart();
+
+    if (!player.open(path, &error)) {
+        std::printf("player    not opened: %s\n", qPrintable(error));
+        return;
+    }
+
+    const double playerOpenMs = static_cast<double>(timer.nsecsElapsed()) / 1e6;
+    um::TimeUs t = 0;
+
+    for (int i = 0; i < 20; i++) {
+        t = (t + duration / 3 + 7777777) % qMax<um::TimeUs>(1, duration);
+        timer.restart();
+        player.seek(t);
+        seeks.append(static_cast<double>(timer.nsecsElapsed()) / 1e6);
+    }
+
+    std::sort(seeks.begin(), seeks.end());
+    std::printf("player    by parts: open %.1f ms, seek anywhere median %.1f ms, worst %.1f ms\n", playerOpenMs,
+                seeks[seeks.size() / 2], seeks.last());
+}
+
 /* Медиана и худшее время отрисовки окна start..start+span, мс. */
 void paintTimes(um::WaveformView &view, const um::TimeUs start, const um::TimeUs span, const char *what)
 {
@@ -368,6 +547,7 @@ int main(int argc, char *argv[])
 
     writeCost(path);
     indexCost(path, registry);
+    readerCost(path, registry);
 
     return 0;
 }

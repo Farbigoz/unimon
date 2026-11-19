@@ -2,8 +2,11 @@
 
 #include "unimon/core/csvexport.h"
 #include "unimon/core/trace.h"
+#include "unimon/io/archivereader.h"
 
+#include <QDateTime>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QHash>
 #include <QJsonValue>
@@ -38,6 +41,7 @@ constexpr int kDistinctCap = 100000; // сколько разных значен
 constexpr int kMaxSignals = 100;     // сигналов в одном запросе value_at и timeline
 constexpr int kMaxExportSignals = 2000; // сигналов в export_csv
 constexpr int kMaxMarks = 1000;
+constexpr int kOverviewLimit = 50;    // частей, промежутков, перезапусков, интервалов приёма в archive_overview
 constexpr int kMaxMarkText = 4000;
 
 /* Ошибка инструмента: бросается из разбора аргументов и ловится в CaptureQuery::call. */
@@ -165,7 +169,9 @@ QJsonArray buildTools()
                        "name, origin, number of groups and signals, packet counters (packets, lost, duplicates, undecoded), "
                        "number of device restarts and the receive spans (intervals of continuous reception, us; the latest %1 "
                        "are shown, see receive_spans_total). Also the total number of stored samples and how many old samples "
-                       "were already dropped because of the history limit (history_trimmed). Call this first.")
+                       "were already dropped because of the history limit (history_trimmed). Call this first. For a large archive opened "
+                       "by parts (by_parts=true) it returns archive_overview instead: the detailed tools then work on the "
+                       "window loaded by load_window.")
             .arg(kSpanLimit),
         QJsonObject()));
 
@@ -337,6 +343,60 @@ QJsonArray buildTools()
                     {QStringLiteral("decimal"), enumProp({QStringLiteral("."), QStringLiteral(",")}, QStringLiteral("Decimal mark (default \".\"); must differ from the separator."))},
                     {QStringLiteral("bom"), prop(QStringLiteral("boolean"), QStringLiteral("Start the UTF-8 file with a byte order mark, for Excel (default false)."))}},
         {QStringLiteral("signals"), QStringLiteral("path")}));
+
+    const QString kArchiveTime = QStringLiteral(
+        "Times are integer microseconds (us) from the start of the first part, reception (PC) time; the detailed tools use "
+        "device time, which differs from it by the delivery delay (usually milliseconds). ");
+
+    tools.append(makeTool(
+        QStringLiteral("archive_overview"),
+        QStringLiteral("Overview of a large archive opened by parts (weeks or months of recording split into files, with an "
+                       "index file next to each), without decoding data: duration_us, start_wall (local wall-clock time of "
+                       "the axis zero), parts (path, start_us, end_us, indexed, damaged; a part without an index is decoded "
+                       "from the end of the nearest indexed part when a window is loaded), gaps between parts (no recording), "
+                       "devices (name, origin, packet counters for the whole archive, restarts and their times, receive "
+                       "spans), the number of signals and marks, the capture note, summary_resolution_us (finest resolution "
+                       "of archive_summary) and loaded_window (the interval loaded by load_window, null if none). Long lists "
+                       "show the latest %1 items with a *_total count. Use archive_summary for statistics over long periods "
+                       "and load_window before the detailed tools. ")
+                .arg(kOverviewLimit)
+            + kArchiveTime,
+        QJsonObject()));
+
+    tools.append(makeTool(
+        QStringLiteral("archive_summary"),
+        QStringLiteral("Statistics over any period of a large archive opened by parts, from the per-minute summaries in the "
+                       "part indexes: no data is decoded, so periods of days or months are fine. Per signal: changes (stored "
+                       "value changes), min and max of the changed values (\"number\" scaled, \"text\" formatted; not for "
+                       "text signals) and last - the value at the end of the period or bucket (known=false if the signal had "
+                       "no value yet). Per device: packets, lost_packets, duplicates, undecoded. Without resolution_us the "
+                       "period is one total; with it the period is split into buckets of resolution_us (rounded up to a "
+                       "multiple of summary_resolution_us), at most `limit` buckets. Bucket edges lie on the archive axis at "
+                       "multiples of the resolution and each index minute counts where its middle falls, so edges are exact "
+                       "to half a minute; from_us/to_us in the answer show the period actually covered. covered=false marks "
+                       "buckets without indexed data (a gap between parts or a part without index). The min/max of a bucket "
+                       "does not include the value carried in from before it (that is `last` of the previous bucket). ")
+            + kArchiveTime + QStringLiteral("Both interval ends are inclusive."),
+        QJsonObject{{QStringLiteral("signals"), arrayProp(QStringLiteral("Signal paths."), kMaxSignals)},
+                    {QStringLiteral("devices"), arrayProp(QStringLiteral("Device names."), kMaxSignals)},
+                    {QStringLiteral("from_us"), timeProp(QStringLiteral("Start of the period, us. Default: beginning of the archive."))},
+                    {QStringLiteral("to_us"), timeProp(QStringLiteral("End of the period, us. Default: end of the archive."))},
+                    {QStringLiteral("resolution_us"), timeProp(QStringLiteral("Bucket length, us. Default: one total for the whole period."))},
+                    {QStringLiteral("limit"), limitProp(200, 2000, QStringLiteral("buckets per signal or device"))}}));
+
+    tools.append(makeTool(
+        QStringLiteral("load_window"),
+        QStringLiteral("Load a detailed interval of a large archive opened by parts for the detailed tools (list_signals, "
+                       "value_at, changes, timeline, find, durations, stats, export_csv); the previous window is replaced. "
+                       "Decoding starts at the index checkpoint at most a minute before from_us, so loading takes time "
+                       "proportional to the interval length. The detailed tools then see only this window: their intervals "
+                       "default to it and must lie inside it. Returns from_us, to_us, exact (false if values carried in from "
+                       "earlier parts are unknown, see note), signals, samples, decoded_bytes, load_ms and max_window_us "
+                       "(the longest window that can be loaded). ")
+            + kArchiveTime + QStringLiteral("Both interval ends are inclusive."),
+        QJsonObject{{QStringLiteral("from_us"), timeProp(QStringLiteral("Start of the window, us."))},
+                    {QStringLiteral("to_us"), timeProp(QStringLiteral("End of the window, us."))}},
+        {QStringLiteral("from_us"), QStringLiteral("to_us")}));
 
     return tools;
 }
@@ -822,6 +882,7 @@ struct Context {
     const Registry &registry;
     MarkStore &marks;
     CaptureQuery *owner;
+    const ArchiveReader *archive = nullptr; // архив по участкам, если есть
 
     int signalId(const QString &path) const
     {
@@ -1655,6 +1716,396 @@ QJsonObject exportCsvTool(const Context &c, const Args &a)
                        {QStringLiteral("signals"), paths.size()}};
 }
 
+/* ---------- архив по участкам ---------- */
+
+QString archiveMissing()
+{
+    return QStringLiteral("No archive opened by parts: archive_overview, archive_summary and load_window work only for a "
+                          "large archive opened by parts (unimon_mcp with a folder or --by-parts). Use capture_info and the "
+                          "other tools.");
+}
+
+QJsonValue windowJson(const ArchiveWindow *w)
+{
+    if (!w) {
+        return QJsonValue(QJsonValue::Null);
+    }
+
+    return QJsonObject{{QStringLiteral("from_us"), w->fromUs()}, {QStringLiteral("to_us"), w->toUs() - 1}};
+}
+
+/* Последние kOverviewLimit элементов списка и их общее число. */
+template <class T, class F>
+void putTail(QJsonObject &o, const QString &key, const QVector<T> &list, F &&fn)
+{
+    QJsonArray items;
+
+    for (int i = qMax(0, list.size() - kOverviewLimit); i < list.size(); i++) {
+        items.append(fn(list[i]));
+    }
+
+    o.insert(key, items);
+    o.insert(key + QStringLiteral("_total"), list.size());
+}
+
+QJsonObject archiveOverview(const Context &c, const ArchiveWindow *window, const bool windowed)
+{
+    const ArchiveReader &r = *c.archive;
+    QJsonObject out{{QStringLiteral("by_parts"), windowed},
+                    {QStringLiteral("duration_us"), r.durationUs()},
+                    {QStringLiteral("start_wall"), QDateTime::fromMSecsSinceEpoch(r.startWallMs()).toString(QStringLiteral("yyyy-MM-dd hh:mm:ss.zzz"))},
+                    {QStringLiteral("note"), c.marks.note()},
+                    {QStringLiteral("archive_note"), r.note()},
+                    {QStringLiteral("marks"), c.marks.marks().size()},
+                    {QStringLiteral("signals"), r.signalCount()},
+                    {QStringLiteral("summary_resolution_us"), r.bucketUs()},
+                    {QStringLiteral("loaded_window"), windowJson(window)}};
+
+    putTail(out, QStringLiteral("parts"), r.parts(), [](const ArchivePart &p) {
+        QJsonObject o{{QStringLiteral("path"), QDir::toNativeSeparators(p.capture.path)},
+                      {QStringLiteral("start_us"), p.startUs()},
+                      {QStringLiteral("end_us"), p.endUs()},
+                      {QStringLiteral("indexed"), p.indexed},
+                      {QStringLiteral("damaged"), p.capture.damaged}};
+
+        if (!p.problem.isEmpty()) {
+            o.insert(QStringLiteral("problem"), p.problem);
+        }
+
+        return o;
+    });
+
+    putTail(out, QStringLiteral("gaps"), r.gaps(), [](const ArchiveGap &g) {
+        return QJsonObject{{QStringLiteral("start_us"), g.startUs}, {QStringLiteral("end_us"), g.endUs}};
+    });
+
+    QJsonArray devices;
+
+    for (int d = 0; d < r.deviceCount(); d++) {
+        const ArchiveDevice &dev = r.device(d);
+        QJsonObject o{{QStringLiteral("name"), dev.name},
+                      {QStringLiteral("origin"), dev.origin},
+                      {QStringLiteral("packets"), static_cast<qint64>(dev.packets)},
+                      {QStringLiteral("lost_packets"), static_cast<qint64>(dev.lostPackets)},
+                      {QStringLiteral("duplicates"), static_cast<qint64>(dev.duplicates)},
+                      {QStringLiteral("undecoded"), static_cast<qint64>(dev.undecoded)},
+                      {QStringLiteral("restarts"), dev.restarts.size()}};
+
+        putTail(o, QStringLiteral("restart_times_us"), dev.restarts, [](const TimeUs t) { return QJsonValue(t); });
+        putTail(o, QStringLiteral("receive_spans"), dev.segments, [](const ClockSegment &s) {
+            return QJsonObject{{QStringLiteral("start_us"), s.startPc},
+                               {QStringLiteral("end_us"), s.endPc},
+                               {QStringLiteral("epoch"), static_cast<qint64>(s.epoch)}};
+        });
+        devices.append(o);
+    }
+
+    out.insert(QStringLiteral("devices"), devices);
+
+    return out;
+}
+
+/* Значение сводки: число и текст по описанию сигнала архива; у строк - только текст. */
+QJsonObject summaryValue(const SignalInfo &s, const qint64 v, const QString &text)
+{
+    if (s.kind == ValueKind::Text) {
+        return QJsonObject{{QStringLiteral("text"), text}};
+    }
+
+    return valueObject(s, v);
+}
+
+QJsonObject summaryJson(const SignalInfo &s, const SignalSummary &b, const bool withSpan)
+{
+    QJsonObject o;
+
+    if (withSpan) {
+        o.insert(QStringLiteral("start_us"), b.startUs);
+        o.insert(QStringLiteral("end_us"), b.endUs - 1);
+    }
+
+    o.insert(QStringLiteral("changes"), static_cast<qint64>(b.changes));
+    o.insert(QStringLiteral("covered"), b.covered);
+    o.insert(QStringLiteral("known"), b.known);
+
+    if (b.hasRange) {
+        o.insert(QStringLiteral("min"), summaryValue(s, b.min, QString()));
+        o.insert(QStringLiteral("max"), summaryValue(s, b.max, QString()));
+    }
+
+    if (b.known) {
+        o.insert(QStringLiteral("last"), summaryValue(s, b.last, b.lastText));
+    }
+
+    return o;
+}
+
+QJsonObject deviceSummaryJson(const DeviceSummary &b, const bool withSpan)
+{
+    QJsonObject o{{QStringLiteral("packets"), static_cast<qint64>(b.packets)},
+                  {QStringLiteral("lost_packets"), static_cast<qint64>(b.lostPackets)},
+                  {QStringLiteral("duplicates"), static_cast<qint64>(b.duplicates)},
+                  {QStringLiteral("undecoded"), static_cast<qint64>(b.undecoded)},
+                  {QStringLiteral("covered"), b.covered}};
+
+    if (withSpan) {
+        o.insert(QStringLiteral("start_us"), b.startUs);
+        o.insert(QStringLiteral("end_us"), b.endUs - 1);
+    }
+
+    return o;
+}
+
+qint64 floorDivision(const qint64 a, const qint64 b)
+{
+    return (a >= 0) ? a / b : -((-a + b - 1) / b);
+}
+
+QJsonObject archiveSummary(const Context &c, const Args &a)
+{
+    const ArchiveReader &r = *c.archive;
+    const QStringList paths = a.has(QStringLiteral("signals")) ? a.strings(QStringLiteral("signals"), kMaxSignals) : QStringList();
+    const QStringList names = a.has(QStringLiteral("devices")) ? a.strings(QStringLiteral("devices"), kMaxSignals) : QStringList();
+    const TimeUs from = a.integer(QStringLiteral("from_us"), 0);
+    const TimeUs to = a.integer(QStringLiteral("to_us"), r.durationUs()) + 1;
+    const int limit = a.limit(200, 2000);
+    const bool split = a.has(QStringLiteral("resolution_us"));
+    const TimeUs bucket = r.bucketUs();
+
+    if (paths.isEmpty() && names.isEmpty()) {
+        fail(QStringLiteral("Give 'signals' and/or 'devices'."));
+    }
+
+    if (from >= to) {
+        fail(QStringLiteral("from_us must not be greater than to_us."));
+    }
+
+    TimeUs res = bucket;
+
+    if (split) {
+        const qint64 wanted = a.integer(QStringLiteral("resolution_us"));
+
+        if (wanted <= 0) {
+            fail(QStringLiteral("resolution_us must be positive."));
+        }
+
+        res = bucket * ((wanted + bucket - 1) / bucket);
+
+        const qint64 count = -floorDivision(-to, res) - floorDivision(from, res);
+
+        if (count > limit) {
+            fail(QStringLiteral("The period needs %1 buckets of %2 us, more than limit %3; use a larger resolution_us (at "
+                                "least %4) or a shorter period.")
+                     .arg(count)
+                     .arg(res)
+                     .arg(limit)
+                     .arg(bucket * ((to - from) / (static_cast<qint64>(limit) * bucket) + 1)));
+        }
+    }
+
+    const TimeUs coveredFrom = floorDivision(from, res) * res;
+    const TimeUs coveredTo = -floorDivision(-to, res) * res;
+    QJsonArray signalList;
+
+    for (const QString &path : paths) {
+        const int id = r.findSignal(path);
+
+        if (id < 0) {
+            fail(QStringLiteral("Unknown signal '%1'. Use list_signals (with filter) to find valid paths.").arg(path));
+        }
+
+        const SignalInfo &s = r.signal(id);
+        QJsonObject o{{QStringLiteral("signal"), path}, {QStringLiteral("kind"), kindName(s.kind)}};
+
+        if (!s.unit.isEmpty()) {
+            o.insert(QStringLiteral("unit"), s.unit);
+        }
+
+        if (split) {
+            const QVector<SignalSummary> buckets = r.signalSummary(id, from, to, res);
+            QJsonArray list;
+
+            for (const SignalSummary &b : buckets) {
+                list.append(summaryJson(s, b, true));
+            }
+
+            o.insert(QStringLiteral("total"), summaryJson(s, ArchiveReader::merge(buckets), false));
+            o.insert(QStringLiteral("buckets"), list);
+        } else {
+            o.insert(QStringLiteral("total"), summaryJson(s, r.signalTotal(id, from, to), false));
+        }
+
+        signalList.append(o);
+    }
+
+    QJsonArray deviceList;
+
+    for (const QString &name : names) {
+        const int id = r.findDevice(name);
+
+        if (id < 0) {
+            fail(QStringLiteral("Unknown device '%1'. Use archive_overview to see the devices.").arg(name));
+        }
+
+        QJsonObject o{{QStringLiteral("device"), name}};
+
+        if (split) {
+            const QVector<DeviceSummary> buckets = r.deviceSummary(id, from, to, res);
+            QJsonArray list;
+
+            for (const DeviceSummary &b : buckets) {
+                list.append(deviceSummaryJson(b, true));
+            }
+
+            o.insert(QStringLiteral("total"), deviceSummaryJson(ArchiveReader::merge(buckets), false));
+            o.insert(QStringLiteral("buckets"), list);
+        } else {
+            o.insert(QStringLiteral("total"), deviceSummaryJson(r.deviceTotal(id, from, to), false));
+        }
+
+        deviceList.append(o);
+    }
+
+    QJsonObject out{{QStringLiteral("from_us"), coveredFrom},
+                    {QStringLiteral("to_us"), coveredTo - 1},
+                    {QStringLiteral("resolution_us"), split ? QJsonValue(res) : QJsonValue(QJsonValue::Null)}};
+
+    if (!paths.isEmpty()) {
+        out.insert(QStringLiteral("signals"), signalList);
+    }
+
+    if (!names.isEmpty()) {
+        out.insert(QStringLiteral("devices"), deviceList);
+    }
+
+    return out;
+}
+
+/* list_signals по участкам: сигналы всего архива; отсчёты - из загруженного участка, если он есть. */
+QJsonObject listArchiveSignals(const Context &c, const Args &a, const ArchiveWindow *window)
+{
+    const ArchiveReader &r = *c.archive;
+    const QString filter = a.string(QStringLiteral("filter"), QString());
+    const int limit = a.limit(200, 2000);
+    const int offset = a.offset();
+    QJsonArray items;
+    int total = 0;
+
+    for (int id = 0; id < r.signalCount(); id++) {
+        const SignalInfo &s = r.signal(id);
+
+        if (!filter.isEmpty() && !s.path.contains(filter, Qt::CaseInsensitive)) {
+            continue;
+        }
+
+        total++;
+
+        if (total <= offset || items.size() >= limit) {
+            continue;
+        }
+
+        QJsonObject o{{QStringLiteral("path"), s.path}, {QStringLiteral("kind"), kindName(s.kind)}, {QStringLiteral("bits"), s.bitWidth}};
+
+        if (!s.unit.isEmpty()) {
+            o.insert(QStringLiteral("unit"), s.unit);
+        }
+
+        if (s.scaled()) {
+            o.insert(QStringLiteral("scale"), s.scale);
+            o.insert(QStringLiteral("offset"), s.offset);
+        }
+
+        if (s.kind == ValueKind::Enum && s.dict) {
+            QList<qint64> codes = s.dict->names.keys();
+            QJsonObject values;
+
+            std::sort(codes.begin(), codes.end());
+
+            for (int i = 0; i < codes.size() && i < kEnumDictLimit; i++) {
+                values.insert(QString::number(codes[i]), s.dict->names.value(codes[i]));
+            }
+
+            o.insert(QStringLiteral("values"), values);
+        }
+
+        const int wid = window ? window->registry().findSignal(s.path) : -1;
+
+        if (wid >= 0 && !window->registry().signal(wid).series.isEmpty()) {
+            const Sig sig(window->registry(), wid);
+            const int first = qMax(0, sig.reader.lowerBound(window->fromUs()));
+
+            o.insert(QStringLiteral("samples"), qMax(0, sig.size() - first));
+
+            if (first < sig.size()) {
+                o.insert(QStringLiteral("first_sample_us"), sig.reader.timeAt(first));
+                o.insert(QStringLiteral("last_sample_us"), sig.reader.timeAt(sig.size() - 1));
+            }
+        }
+
+        items.append(o);
+    }
+
+    QJsonObject result{{QStringLiteral("total"), total},
+                       {QStringLiteral("offset"), offset},
+                       {QStringLiteral("truncated"), offset + items.size() < total},
+                       {QStringLiteral("signals"), items},
+                       {QStringLiteral("window"), windowJson(window)}};
+
+    if (offset + items.size() < total) {
+        result.insert(QStringLiteral("next_offset"), offset + items.size());
+    }
+
+    return result;
+}
+
+/* Подробные инструменты: по участкам работают на загруженном участке. */
+bool detailedTool(const QString &tool)
+{
+    static const QSet<QString> tools = {QStringLiteral("value_at"), QStringLiteral("changes"),   QStringLiteral("timeline"),
+                                        QStringLiteral("find"),     QStringLiteral("durations"), QStringLiteral("stats"),
+                                        QStringLiteral("export_csv")};
+
+    return tools.contains(tool);
+}
+
+/* Время аргументов - внутри участка; не заданные границы интервала - границы участка. */
+QJsonObject clampToWindow(const QString &tool, const QJsonObject &args, const ArchiveWindow &w)
+{
+    const TimeUs from = w.fromUs();
+    const TimeUs to = w.toUs() - 1;
+    const Args a(args);
+    QJsonObject out = args;
+    const auto outside = [&](const qint64 x, const qint64 y) {
+        fail(QStringLiteral("The interval [%1, %2] is outside the loaded window [%3, %4]; call load_window to load it first.")
+                 .arg(x)
+                 .arg(y)
+                 .arg(from)
+                 .arg(to));
+    };
+
+    if (tool == QLatin1String("value_at")) {
+        const qint64 t = a.integer(QStringLiteral("time_us"));
+
+        if (t < from || t > to) {
+            outside(t, t);
+        }
+
+        return out;
+    }
+
+    const qint64 x = a.integer(QStringLiteral("from_us"), from);
+    const qint64 y = a.integer(QStringLiteral("to_us"), to);
+
+    if (x < from || y > to) {
+        outside(x, y);
+    }
+
+    out.insert(QStringLiteral("from_us"), x);
+    out.insert(QStringLiteral("to_us"), y);
+
+    return out;
+}
+
 /* Допустимые имена аргументов инструмента - из его же описания. */
 void checkArgNames(const QString &tool, const QJsonObject &args)
 {
@@ -1683,6 +2134,15 @@ CaptureQuery::CaptureQuery(const Registry *registry, MarkStore *marks, QObject *
 {
 }
 
+CaptureQuery::~CaptureQuery() = default;
+
+void CaptureQuery::setArchive(std::shared_ptr<const ArchiveReader> archive, const bool windowed)
+{
+    m_archive = std::move(archive);
+    m_windowed = windowed;
+    m_window.reset();
+}
+
 QJsonArray CaptureQuery::tools()
 {
     return toolList();
@@ -1701,11 +2161,102 @@ QJsonObject CaptureQuery::call(const QString &tool, const QJsonObject &args, QSt
         return QJsonObject();
     }
 
-    const Context c{*m_registry, *m_marks, this};
-    const Args a(args);
+    const bool windowed = isWindowed();
+    const Registry &registry = windowed ? (m_window ? m_window->registry() : m_empty) : (m_registry ? *m_registry : m_empty);
+    const Context c{registry, *m_marks, this, m_archive.get()};
 
     try {
         checkArgNames(tool, args);
+
+        /* Архив по участкам. */
+        if (tool == QLatin1String("archive_overview") || tool == QLatin1String("archive_summary")
+            || tool == QLatin1String("load_window")) {
+            if (!m_archive) {
+                fail(archiveMissing());
+            }
+
+            if (tool == QLatin1String("archive_overview")) {
+                return archiveOverview(c, m_window.get(), windowed);
+            }
+
+            if (tool == QLatin1String("archive_summary")) {
+                return archiveSummary(c, Args(args));
+            }
+
+            if (!windowed) {
+                fail(QStringLiteral("The whole capture is loaded: the detailed tools already cover all of it, load_window is not needed."));
+            }
+
+            const Window w = readWindow(Args(args), true);
+
+            if (w.to - w.from + 1 > m_windowLimit) {
+                fail(QStringLiteral("The window is %1 us long, more than max_window_us = %2; load a shorter interval "
+                                    "(use archive_summary for long periods).")
+                         .arg(w.to - w.from + 1)
+                         .arg(m_windowLimit));
+            }
+
+            QElapsedTimer timer;
+            QString text;
+
+            timer.start();
+            m_window.reset();
+
+            std::unique_ptr<ArchiveWindow> loaded = m_archive->loadWindow(w.from, w.to + 1, &text);
+
+            if (!loaded) {
+                fail(QStringLiteral("The window was not loaded: %1").arg(text));
+            }
+
+            m_window = std::move(loaded);
+
+            const Registry &r = m_window->registry();
+            qint64 samples = 0;
+
+            for (int i = 0; i < r.signalCount(); i++) {
+                samples += r.signal(i).series.size();
+            }
+
+            QJsonObject out{{QStringLiteral("from_us"), m_window->fromUs()},
+                            {QStringLiteral("to_us"), m_window->toUs() - 1},
+                            {QStringLiteral("exact"), m_window->exact()},
+                            {QStringLiteral("signals"), r.signalCount()},
+                            {QStringLiteral("samples"), samples},
+                            {QStringLiteral("decoded_bytes"), m_window->decodedBytes()},
+                            {QStringLiteral("load_ms"), timer.elapsed()},
+                            {QStringLiteral("max_window_us"), m_windowLimit}};
+
+            if (!m_window->note().isEmpty()) {
+                out.insert(QStringLiteral("note"), m_window->note());
+            }
+
+            return out;
+        }
+
+        if (windowed && tool == QLatin1String("capture_info")) {
+            return archiveOverview(c, m_window.get(), true);
+        }
+
+        if (windowed && tool == QLatin1String("list_signals")) {
+            return listArchiveSignals(c, Args(args), m_window.get());
+        }
+
+        /* По участкам подробные инструменты работают на загруженном участке и только в его пределах. */
+        QJsonObject effective = args;
+
+        if (windowed && detailedTool(tool)) {
+            if (!m_window) {
+                fail(QStringLiteral("No window is loaded. This is a large archive opened by parts: use archive_summary for "
+                                    "statistics over long periods and load_window (at most %1 us) to load an interval for "
+                                    "the detailed tools.")
+                         .arg(m_windowLimit));
+            }
+
+            effective = clampToWindow(tool, args, *m_window);
+        }
+
+        const Args a(effective);
+        QJsonObject result;
 
         if (tool == QLatin1String("capture_info")) {
             return captureInfo(c);
@@ -1716,27 +2267,35 @@ QJsonObject CaptureQuery::call(const QString &tool, const QJsonObject &args, QSt
         }
 
         if (tool == QLatin1String("value_at")) {
-            return valueAt(c, a);
+            result = valueAt(c, a);
         }
 
         if (tool == QLatin1String("changes")) {
-            return changes(c, a);
+            result = changes(c, a);
         }
 
         if (tool == QLatin1String("timeline")) {
-            return timeline(c, a);
+            result = timeline(c, a);
         }
 
         if (tool == QLatin1String("find")) {
-            return find(c, a);
+            result = find(c, a);
         }
 
         if (tool == QLatin1String("durations")) {
-            return durations(c, a);
+            result = durations(c, a);
         }
 
         if (tool == QLatin1String("stats")) {
-            return stats(c, a);
+            result = stats(c, a);
+        }
+
+        if (!result.isEmpty()) {
+            if (windowed) {
+                result.insert(QStringLiteral("window"), windowJson(m_window.get()));
+            }
+
+            return result;
         }
 
         if (tool == QLatin1String("list_marks")) {
@@ -1760,7 +2319,13 @@ QJsonObject CaptureQuery::call(const QString &tool, const QJsonObject &args, QSt
         }
 
         if (tool == QLatin1String("export_csv")) {
-            return exportCsvTool(c, a);
+            result = exportCsvTool(c, a);
+
+            if (windowed) {
+                result.insert(QStringLiteral("window"), windowJson(m_window.get()));
+            }
+
+            return result;
         }
 
         QStringList names;

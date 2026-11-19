@@ -1801,6 +1801,38 @@ QString PartIndex::text(const int signal, const qint64 id) const
     return m_texts[m_signals[signal].texts]->at(id);
 }
 
+QString PartIndex::deviceOrigin(const int device) const
+{
+    return (device >= 0 && device < m_devices.size()) ? m_devices[device].origin : QString();
+}
+
+SignalDesc PartIndex::signalDesc(const int signal) const
+{
+    return (signal >= 0 && signal < m_signals.size()) ? m_descs[m_signals[signal].desc] : SignalDesc();
+}
+
+std::shared_ptr<const TextTable> PartIndex::textTable(const int signal) const
+{
+    if (signal < 0 || signal >= m_signals.size() || m_signals[signal].texts < 0) {
+        return nullptr;
+    }
+
+    return m_texts[m_signals[signal].texts];
+}
+
+bool PartIndex::initialValue(const int signal, qint64 *value) const
+{
+    if (signal < 0 || signal >= m_initial.size() || !m_initial[signal].first) {
+        return false;
+    }
+
+    if (value) {
+        *value = m_initial[signal].second;
+    }
+
+    return true;
+}
+
 QVector<SignalBucket> PartIndex::signalBuckets(const int signal, const TimeUs fromUs, const TimeUs toUs) const
 {
     QVector<SignalBucket> out;

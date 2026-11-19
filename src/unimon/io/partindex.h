@@ -246,14 +246,28 @@ public:
 
     int deviceCount() const { return m_devices.size(); }
     QString deviceName(int device) const;
+    QString deviceOrigin(int device) const;
     int signalCount() const { return m_signals.size(); }
     QString signalPath(int signal) const;
     ValueKind signalKind(int signal) const;
     int signalDevice(int signal) const;
     int findSignal(const QString &path) const { return m_signalByPath.value(path, -1); }
 
+    /* Описание сигнала на конец части (вид, разрядность, словарь, единица, масштаб). */
+    SignalDesc signalDesc(int signal) const;
+
     /* Строка сигнала вида Text по номеру из сводки (SignalBucket::last); неизвестный номер - многоточие. */
     QString text(int signal, qint64 id) const;
+
+    /*
+     * Таблица строк сигнала вида Text на конец части (nullptr - не строковый).
+     * У сцепленных частей таблица копится по всему архиву, номера строк не
+     * меняются: таблица последней части цепочки годится для всех её частей.
+     */
+    std::shared_ptr<const TextTable> textTable(int signal) const;
+
+    /* Значение сигнала на начало части (из предыдущей части); false - неизвестно. */
+    bool initialValue(int signal, qint64 *value) const;
 
     /* ---- Сводка ---- */
 
