@@ -111,8 +111,17 @@ add_library(unimon_ui STATIC
     unimon/app/markspanel.h
     unimon/app/plottab.cpp
     unimon/app/plottab.h
+    unimon/app/timeaxis.cpp
+    unimon/app/timeaxis.h
+    unimon/app/tracelayout.cpp
+    unimon/app/tracelayout.h
     unimon/app/waveformview.cpp
     unimon/app/waveformview.h
+    unimon/app/waveformview_p.h
+    unimon/app/waveforminput.cpp
+    unimon/app/waveformmeasure.cpp
+    unimon/app/waveformmenus.cpp
+    unimon/app/waveformpaint.cpp
     unimon/app/signaltreemodel.cpp
     unimon/app/signaltreemodel.h
     unimon/app/theme.cpp
@@ -120,6 +129,8 @@ add_library(unimon_ui STATIC
     unimon/app/sourcespanel.cpp
     unimon/app/sourcespanel.h
     unimon/app/traceconfig.h
+    unimon/app/valuequery.cpp
+    unimon/app/valuequery.h
     unimon/app/workspace.cpp
     unimon/app/workspace.h
 )
