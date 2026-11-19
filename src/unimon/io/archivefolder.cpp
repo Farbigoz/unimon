@@ -102,9 +102,9 @@ QVector<FoundPart> findParts(const QString &folder, const QRegularExpression &pa
             continue;
         }
 
-        RecordReader reader;
+        RecordHeader header;
 
-        if (!reader.open(info.absoluteFilePath())) {
+        if (!RecordReader::readHeader(info.absoluteFilePath(), &header)) {
             continue;
         }
 
@@ -113,7 +113,7 @@ QVector<FoundPart> findParts(const QString &folder, const QRegularExpression &pa
         part.path = info.absoluteFilePath();
         part.prefix = match.captured(1);
         part.bytes = info.size();
-        part.startWallMs = reader.startWallMs();
+        part.startWallMs = header.startWallMs;
         part.modifiedMs = info.lastModified().toMSecsSinceEpoch();
         out.append(part);
     }
@@ -628,12 +628,10 @@ bool ArchiveFolder::deletePart(const QString &path)
         return false;
     }
 
-    {
-        RecordReader reader;
+    RecordHeader header;
 
-        if (!reader.open(path)) {
-            return false;
-        }
+    if (!RecordReader::readHeader(path, &header)) {
+        return false;
     }
 
     if (!QFile::remove(path)) {

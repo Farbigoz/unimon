@@ -257,21 +257,31 @@ private slots:
         QVERIFY(writeCapture(b, 15 * kSec, kWall + 10000, stream.data(15 * kSec, 25 * kSec, 11 * kSec)));
         QVERIFY(writeCapture(c, 25 * kSec, kWall + 20000, stream.data(25 * kSec, 35 * kSec, 21 * kSec)));
 
-        /* Хвост b оборван посреди записи. */
+        /* Хвост b оборван посреди последнего блока (блок - секунда данных): этот блок не читается. */
+        qint64 cutAt = 0;
+
+        {
+            RecordReader reader;
+
+            QVERIFY(reader.open(b));
+            QCOMPARE(reader.blocks().size(), 10);
+            cutAt = reader.blocks().last().offset + 20;
+        }
+
         QFile file(b);
 
-        QVERIFY(file.resize(file.size() - 10));
+        QVERIFY(file.resize(cutAt));
 
         QVERIFY2(engine.openCaptures({a, b, c}, &error), qPrintable(error));
         QVERIFY2(engine.captureNote().contains(QStringLiteral("файл b.umrec оборван")), qPrintable(engine.captureNote()));
-        QVERIFY(engine.captureNote().contains(QStringLiteral("99 датаграмм")));
+        QVERIFY(engine.captureNote().contains(QStringLiteral("90 датаграмм")));
         QVERIFY(engine.captureParts()[1].damaged);
         QVERIFY(!engine.captureParts()[2].damaged);
 
         /* Дальше прочитан следующий файл. */
         const Samples adc = samples(*engine.registry(), kAdc);
 
-        QCOMPARE(adc.values.size(), 299);
+        QCOMPARE(adc.values.size(), 290);
         QCOMPARE(adc.values.last(), qint64(299));
         QCOMPARE(adc.pc.last(), 29 * kSec + 9 * kStep);
     }

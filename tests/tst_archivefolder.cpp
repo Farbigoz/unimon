@@ -108,7 +108,8 @@ QString makePart(const QDir &dir, const QString &name, const qint64 startWallMs,
 
     const QString path = dir.filePath(name);
 
-    return testcapture::writeCapture(path, 0, startWallMs, batch) ? path : QString();
+    /* Без сжатия: размеры частей в тестах кольца - как у несжатого потока. */
+    return testcapture::writeCapture(path, 0, startWallMs, batch, RecordCodec::None) ? path : QString();
 }
 
 bool writeFile(const QString &path, const QByteArray &bytes)
@@ -191,9 +192,22 @@ private slots:
         QCOMPARE(closed.count(), parts.size());
         QCOMPARE(archiveParts(dir.path()), parts);
 
-        /* Часть превышает предел не больше чем на одну пачку (здесь пачка - одна датаграмма). */
+        /*
+         * Предел - по несжатому объёму начатого блока: часть режется, когда записи
+         * доросли до предела, и превышает его не больше чем на одну пачку (здесь
+         * пачка - одна датаграмма). На диске сжатая часть меньше.
+         */
         for (int i = 0; i + 1 < parts.size(); i++) {
-            QVERIFY(QFileInfo(parts[i]).size() >= options.maxPartBytes);
+            RecordReader reader;
+            qint64 raw = 0;
+
+            QVERIFY(reader.open(parts[i]));
+
+            for (const RecordBlock &block : reader.blocks()) {
+                raw += block.rawBytes;
+            }
+
+            QVERIFY2(raw >= options.maxPartBytes - 100 && raw < options.maxPartBytes + 100, qPrintable(QString::number(raw)));
             QVERIFY(QFileInfo(parts[i]).size() < options.maxPartBytes + 200);
         }
 
@@ -449,7 +463,8 @@ private slots:
             rig.folder.write(feed.data());
         }
 
-        QVERIFY(QFileInfo(current).size() > options.ringMaxBytes);
+        /* Объём текущей части - вместе с несжатым начатым блоком. */
+        QVERIFY(rig.writer.size() > options.ringMaxBytes);
         rig.folder.poll();
         QCOMPARE(deleted.count(), 4);
         QVERIFY(!QFileInfo::exists(p3) && !QFileInfo::exists(p4));

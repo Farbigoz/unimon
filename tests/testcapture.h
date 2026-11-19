@@ -28,13 +28,15 @@ const QString kDevice = QStringLiteral("3A");
 
 /*
  * Пишет файл захвата: начало записи startMono по монотонным часам и startWallMs
- * по календарю. Календарь Recorder берёт текущий, поэтому он правится в заголовке.
+ * по календарю. Календарь Recorder берёт текущий, поэтому он правится в заголовке
+ * (в обоих форматах он на одном месте).
  */
 inline bool writeCapture(const QString &path, const TimeUs startMono, const qint64 startWallMs,
-                         const QVector<Datagram> &batch)
+                         const QVector<Datagram> &batch, const um::RecordCodec codec = um::RecordCodec::Zlib)
 {
     um::Recorder recorder;
 
+    recorder.setCodec(codec);
     recorder.start(path, startMono);
 
     if (!recorder.isRecording()) {
@@ -50,6 +52,39 @@ inline bool writeCapture(const QString &path, const TimeUs startMono, const qint
     qToLittleEndian<qint64>(startWallMs, raw);
 
     return file.open(QIODevice::ReadWrite) && file.seek(8) && file.write(raw, 8) == 8;
+}
+
+/* Файл прежнего формата UMREC1: заголовок и записи подряд, как писал Recorder до UMREC2. */
+inline bool writeCaptureV1(const QString &path, const TimeUs startMono, const qint64 startWallMs,
+                           const QVector<Datagram> &batch)
+{
+    QByteArray out("UMREC1\r\n", 8);
+    char raw[8];
+
+    const auto put = [&](const auto value) {
+        qToLittleEndian(value, raw);
+        out.append(raw, static_cast<int>(sizeof(value)));
+    };
+
+    put(qint64(startWallMs));
+    put(qint64(startMono));
+
+    for (const Datagram &d : batch) {
+        const QByteArray source = d.source.toUtf8();
+
+        put(quint32(8 + 4 + 2 + 2 + 2 + source.size() + d.payload.size()));
+        put(qint64(d.pcUs));
+        put(quint32(d.srcIp));
+        put(quint16(d.srcPort));
+        put(quint16(d.dstPort));
+        put(quint16(source.size()));
+        out.append(source);
+        out.append(d.payload);
+    }
+
+    QFile file(path);
+
+    return file.open(QIODevice::WriteOnly) && file.write(out) == out.size();
 }
 
 /*

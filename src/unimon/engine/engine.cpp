@@ -63,11 +63,11 @@ QString makeTempPath()
 }
 
 /*
- * Копирует первые limit байт файла (весь файл при limit < 0). Своими руками:
- * исходный файл может быть открыт на запись самой программой, и системное
- * копирование на Windows на этом спотыкается.
+ * Копирует первые limit байт файла (весь файл при limit < 0) и дописывает tail.
+ * Своими руками: исходный файл может быть открыт на запись самой программой, и
+ * системное копирование на Windows на этом спотыкается.
  */
-bool copyFile(const QString &from, const QString &to, qint64 limit, QString &error)
+bool copyFile(const QString &from, const QString &to, qint64 limit, const QByteArray &tail, QString &error)
 {
     QFile in(from);
 
@@ -102,7 +102,7 @@ bool copyFile(const QString &from, const QString &to, qint64 limit, QString &err
         limit -= chunk.size();
     }
 
-    if (!out.commit()) {
+    if (out.write(tail) != tail.size() || !out.commit()) {
         error = out.errorString();
 
         return false;
@@ -606,16 +606,25 @@ bool Engine::saveCapture(const QString &path, QString *error)
 
         /*
          * Идущий захват продолжает писаться, пока его копируют: в потоке записи
-         * узнаём только, сколько уже записано целыми записями, а копируем здесь,
-         * чтобы приём не стоял.
+         * начатый блок закрывается и узнаётся, сколько записано целыми блоками, а
+         * копируется это здесь, чтобы приём не стоял. К копии дописывается
+         * оглавление этих блоков - получается целый файл.
          */
         qint64 limit = -1;
+        QByteArray tail;
 
         if (m_state == CaptureState::Running) {
-            m_sources->io([&] { limit = m_sources->writer()->size(); });
+            RecordedPrefix prefix;
+
+            m_sources->io([&] { prefix = m_sources->writer()->recorded(); });
+
+            if (prefix.bytes >= 0) {
+                limit = prefix.bytes;
+                tail = recordTrailer(prefix.blocks, prefix.bytes);
+            }
         }
 
-        ok = copyFile(source, path, limit, text);
+        ok = copyFile(source, path, limit, tail, text);
 
         /* Метки едут вместе с захватом. Остановленный захват дальше ведёт их в файле рядом с сохранённым. */
         if (ok) {

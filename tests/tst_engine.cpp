@@ -275,11 +275,25 @@ private slots:
 
         QVERIFY(engine.captureNote().isEmpty());
 
-        /* Оборванный файл показывается до обрыва, и об этом сказано. */
+        /*
+         * Оборванный файл показывается до обрыва, и об этом сказано. Обрыв - посреди
+         * последнего блока: в нём последнее значение (сохранение на ходу закрыло
+         * блок с первыми двумя).
+         */
         const QString cut = dir.filePath(QStringLiteral("cut.umrec"));
+        qint64 cutAt = 0;
+
+        {
+            RecordReader reader;
+
+            QVERIFY(reader.open(saved));
+            QVERIFY(reader.hasIndex());
+            QVERIFY(reader.blocks().size() >= 2);
+            cutAt = reader.blocks().last().offset + 20;
+        }
 
         QVERIFY(QFile::copy(saved, cut));
-        QVERIFY(QFile::resize(cut, QFileInfo(cut).size() - 5));
+        QVERIFY(QFile::resize(cut, cutAt));
         QVERIFY2(engine.openCapture(cut, &error), qPrintable(error));
         QVERIFY(!engine.captureNote().isEmpty());
         QCOMPARE(snapshot(*registry, statePath).values, QVector<qint64>({1, 2}));
@@ -311,6 +325,65 @@ private slots:
         /* Схема пришла: придержанное разобрано, история с первого значения. */
         QTRY_COMPARE(snapshot(*registry, statePath).values, QVector<qint64>({1, 2}));
         QCOMPARE(engine.ingest()->totals().held, quint64(0));
+    }
+
+    /*
+     * Сохранение на ходу - целый файл UMREC2 с оглавлением: начатый блок
+     * закрывается, к копии дописывается оглавление. Открытый, он совпадает с
+     * захватом на момент сохранения.
+     */
+    void runningSaveIsCompleteFile()
+    {
+        QTemporaryDir dir;
+        Engine engine;
+        Registry *registry = engine.registry();
+        const QString statePath = QStringLiteral("3A/CH/STATE");
+        const QString adcPath = QStringLiteral("3A/CH/ADC");
+        const QString saved = dir.filePath(QStringLiteral("running.umrec"));
+        const quint16 port = freePort();
+        QString error;
+
+        QVERIFY(port != 0);
+        engine.startUdp(port);
+
+        Device device(port);
+
+        device.sendSchema();
+
+        for (int i = 0; i < 5; i++) {
+            device.sendData(static_cast<uint64_t>(i % 3), i * 10);
+            QTest::qWait(5);
+        }
+
+        QTRY_COMPARE(snapshot(*registry, statePath).values.size(), 5);
+
+        const Snapshot liveState = snapshot(*registry, statePath);
+        const Snapshot liveAdc = snapshot(*registry, adcPath);
+        const quint64 liveDatagrams = engine.ingest()->totals().datagrams;
+
+        QVERIFY2(engine.saveCapture(saved, &error), qPrintable(error));
+
+        RecordReader reader;
+
+        QVERIFY(reader.open(saved));
+        QCOMPARE(reader.version(), 2);
+        QVERIFY(reader.hasIndex());
+        QVERIFY(!reader.tailDamaged());
+        QVERIFY(!reader.blocks().isEmpty());
+
+        /* Захват идёт дальше; копия от этого не меняется. */
+        const qint64 savedSize = QFileInfo(saved).size();
+
+        device.sendData(2, 99);
+        QTRY_COMPARE(snapshot(*registry, statePath).values.size(), 6);
+        engine.stopUdp();
+        QCOMPARE(QFileInfo(saved).size(), savedSize);
+
+        QVERIFY2(engine.openCapture(saved, &error), qPrintable(error));
+        QVERIFY2(engine.captureNote().isEmpty(), qPrintable(engine.captureNote()));
+        QVERIFY(snapshot(*registry, statePath) == liveState);
+        QVERIFY(snapshot(*registry, adcPath) == liveAdc);
+        QCOMPARE(engine.ingest()->totals().datagrams, liveDatagrams);
     }
 
     /* Захват, начатый при уже известной схеме, хранит её в начале файла: без новой рассылки он разбирается. */

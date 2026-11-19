@@ -14,6 +14,11 @@ add_executable(unimon_mcp unimon_mcp.cpp)
 target_link_libraries(unimon_mcp PRIVATE unimon_engine unimon_agent)
 unimon_setup_target(unimon_mcp)
 
+# Перевод файлов захвата в UMREC2 (блоки со сжатием); несколько файлов - в один.
+add_executable(umrec_convert umrec_convert.cpp)
+target_link_libraries(umrec_convert PRIVATE ${UNIMON_QT}::Core unimon_io)
+unimon_setup_target(umrec_convert)
+
 # Замер работы на большом захвате: время открытия, память, отрисовка.
 add_executable(capture_bench capture_bench.cpp)
 target_link_libraries(capture_bench PRIVATE unimon_ui)

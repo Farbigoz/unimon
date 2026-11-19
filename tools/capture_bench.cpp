@@ -2,9 +2,10 @@
  * Замер работы программы на большом захвате.
  *
  * Открывает файл захвата тем же путём, что и программа (Engine::openCapture), и
- * печатает: время открытия, память процесса, сколько отсчётов легло в историю и
- * сколько времени занимает отрисовка графика на разных масштабах - от всего
- * захвата до одной секунды. Захват на несколько часов делает имитатор:
+ * печатает: формат файла и сжатие, время открытия, память процесса, сколько
+ * отсчётов легло в историю, сколько времени занимает отрисовка графика на разных
+ * масштабах - от всего захвата до одной секунды, и во что обходится запись
+ * такого потока блоками UMREC2. Захват на несколько часов делает имитатор:
  *
  *   udiag_sim --file big.umrec --hours 4
  *   capture_bench big.umrec
@@ -12,10 +13,12 @@
 
 #include "unimon/engine/engine.h"
 #include "unimon/app/waveformview.h"
+#include "unimon/io/recorder.h"
 
 #include <QApplication>
 #include <QElapsedTimer>
 #include <QFileInfo>
+#include <QIODevice>
 
 #include <algorithm>
 #include <cstdio>
@@ -40,6 +43,117 @@ double privateMb()
 #endif
 
     return 0.0;
+}
+
+/*
+ * Формат файла: версия, сжатие, блоки и во сколько раз файл меньше записей.
+ * И сколько занимает само чтение записей (с распаковкой) - без разбора.
+ */
+void printFormat(const QString &path)
+{
+    um::RecordReader reader;
+    um::Datagram d;
+    QElapsedTimer timer;
+
+    timer.start();
+
+    if (!reader.open(path)) {
+        return;
+    }
+
+    while (reader.next(d)) {
+    }
+
+    const double readSeconds = static_cast<double>(timer.nsecsElapsed()) / 1e9;
+
+    if (reader.version() == 1) {
+        std::printf("format    UMREC1, no blocks, no compression; reading records %.2f s\n", readSeconds);
+        return;
+    }
+
+    qint64 raw = 0;
+
+    for (const um::RecordBlock &block : reader.blocks()) {
+        raw += block.rawBytes;
+    }
+
+    const qint64 size = QFileInfo(path).size();
+
+    std::printf("format    UMREC2 %s, %d blocks (%s), records %.1f MB -> file %.1f MB, %.2f x; reading records %.2f s\n",
+                reader.header().codec == um::RecordCodec::Zlib ? "zlib" : "none", reader.blocks().size(),
+                reader.hasIndex() ? "index" : "no index, scanned", static_cast<double>(raw) / (1024.0 * 1024.0),
+                static_cast<double>(size) / (1024.0 * 1024.0),
+                size > 0 ? static_cast<double>(raw) / static_cast<double>(size) : 0.0, readSeconds);
+}
+
+/* Устройство, которое всё принимает и ничего не хранит: для замера записи без диска. */
+class NullDevice : public QIODevice
+{
+protected:
+    qint64 readData(char *, qint64) override { return -1; }
+    qint64 writeData(const char *, const qint64 size) override { return size; }
+};
+
+/*
+ * Во что обходится запись потока файла блоками UMREC2 (zlib, уровень 1): столько
+ * же времени поток ввода-вывода тратит на запись. Чтение файла в замер не входит.
+ */
+void writeCost(const QString &path)
+{
+    constexpr int kChunk = 20000;
+
+    um::RecordReader reader;
+    NullDevice device;
+    um::RecordWriter writer;
+    QVector<um::Datagram> chunk;
+    um::Datagram d;
+    qint64 ns = 0;
+    qint64 worstBlockNs = 0;
+    qint64 raw = 0;
+
+    if (!reader.open(path) || !device.open(QIODevice::WriteOnly)) {
+        return;
+    }
+
+    writer.begin(&device, 0, 0);
+    chunk.reserve(kChunk);
+
+    for (bool more = true; more;) {
+        chunk.clear();
+
+        while (chunk.size() < kChunk && (more = reader.next(d))) {
+            chunk.append(d);
+        }
+
+        for (const um::Datagram &item : chunk) {
+            const int blocks = writer.blocks().size();
+            QElapsedTimer timer;
+
+            timer.start();
+            writer.append(item);
+
+            const qint64 spent = timer.nsecsElapsed();
+
+            ns += spent;
+
+            if (writer.blocks().size() != blocks) {
+                worstBlockNs = qMax(worstBlockNs, spent);
+            }
+        }
+    }
+
+    writer.finish();
+
+    for (const um::RecordBlock &block : writer.blocks()) {
+        raw += block.rawBytes;
+    }
+
+    const double seconds = static_cast<double>(ns) / 1e9;
+
+    std::printf("write     UMREC2 zlib-1: %.2f s for %.1f MB of records (%.0f MB/s), %d blocks, worst block %.1f ms\n",
+                seconds, static_cast<double>(raw) / (1024.0 * 1024.0),
+                seconds > 0 ? static_cast<double>(raw) / (1024.0 * 1024.0) / seconds : 0.0, writer.blocks().size(),
+                static_cast<double>(worstBlockNs) / 1e6);
 }
 
 /* Медиана и худшее время отрисовки окна start..start+span, мс. */
@@ -76,6 +190,9 @@ int main(int argc, char *argv[])
 
     const QString path = QString::fromLocal8Bit(argv[1]);
     const int wanted = (argc > 2) ? qMax(1, QByteArray(argv[2]).toInt()) : 40;
+
+    printFormat(path);
+
     const double before = privateMb();
 
     um::Engine engine;
@@ -114,7 +231,7 @@ int main(int argc, char *argv[])
     std::printf("file      %.1f MB, %.2f h, %llu datagrams\n",
                 static_cast<double>(QFileInfo(path).size()) / (1024.0 * 1024.0), hours,
                 static_cast<unsigned long long>(totals.datagrams));
-    std::printf("open      %.1f s\n", openSeconds);
+    std::printf("open      %.2f s\n", openSeconds);
     std::printf("memory    %.0f MB (before open %.0f MB)\n", privateMb(), before);
     std::printf("signals   %d\n", registry->signalCount());
     std::printf("samples   received %llu, value changes %llu, kept in history %llu\n",
@@ -161,6 +278,8 @@ int main(int argc, char *argv[])
     paintTimes(view, 0, end, "whole capture, curves");
 
     std::printf("memory    %.0f MB at the end\n", privateMb());
+
+    writeCost(path);
 
     return 0;
 }

@@ -8,8 +8,9 @@
  * молчит, затем начинает время и нумерацию сообщений с нуля.
  *
  * С ключом --file поток никуда не шлётся, а сразу пишется файлом захвата
- * (.umrec) за заданное число часов: так получается многочасовой захват для
- * проверки программы на больших объёмах, без ожидания в реальном времени.
+ * (.umrec, формат UMREC2 - та же запись Recorder, что у программы) за заданное
+ * число часов: так получается многочасовой захват для проверки программы на
+ * больших объёмах, без ожидания в реальном времени.
  *
  * Сообщения собирает библиотека отправителя (proto/udiag) - та же, что встраивается
  * в прошивки. Схема здесь выдуманная и нужна только для проверки программы.
@@ -380,6 +381,12 @@ int writeCapture(const QString &path, const double hours, const int modules, con
 
     recorder.write(batch);
     recorder.stop();
+
+    if (!failure.isEmpty()) {
+        std::fprintf(stderr, "cannot write %s: %s\n", qPrintable(path), qPrintable(failure));
+        return 1;
+    }
+
     std::printf("%lld datagrams, %.2f h -> %s\n", static_cast<long long>(count), hours, qPrintable(path));
 
     return 0;

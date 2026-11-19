@@ -17,12 +17,14 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QMutex>
+#include <QSemaphore>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QUdpSocket>
 #include <QtTest>
 
 #include <atomic>
+#include <thread>
 
 using namespace um;
 
@@ -532,6 +534,99 @@ private slots:
         QCOMPARE(player.marks().size(), 2);
         QCOMPARE(player.note(), QStringLiteral("стенд 2"));
         QVERIFY(player.marks()[1].start >= parts[1].offsetUs);
+    }
+
+    /*
+     * Хост меняет файл, когда в очереди потока ввода-вывода уже лежит пачка,
+     * принятая раньше: она ложится в новый файл, и его начало сдвигается к ней.
+     * Иначе в файле, открытом отдельно, она оказалась бы раньше начала и пропала.
+     */
+    void rotationKeepsQueuedDatagramsInsideNewFile()
+    {
+        QTemporaryDir dir;
+        const QString first = dir.filePath(QStringLiteral("a.umrec"));
+        const QString second = dir.filePath(QStringLiteral("b.umrec"));
+        TimeUs fedAfter = 0;
+        TimeUs rotatedBefore = 0;
+
+        {
+            Monitor monitor;
+            Module module(&monitor);
+            QSemaphore busy;
+            QSemaphore release;
+
+            QVERIFY(monitor.startArchive(first));
+            module.sendSchema();
+            module.sendData(1, 100);
+            QTRY_VERIFY(monitor.value(kState).valid);
+            QVERIFY(monitor.addMark(QStringLiteral("в первом"), kState) > 0);
+
+            /* Поток ввода-вывода занят: команды и пачки ждут в его очереди. */
+            std::thread blocker([&] {
+                monitor.configureArchive([&](ArchiveFolder *) {
+                    busy.release();
+                    release.acquire();
+                });
+            });
+
+            busy.acquire();
+
+            /* Пачка принята, когда команда смены файла уже стоит в очереди перед ней. */
+            std::thread feeder([&] {
+                QThread::msleep(150);
+                fedAfter = monoNowUs();
+                module.sendData(2, 200);
+                release.release();
+            });
+
+            QVERIFY(monitor.startArchive(second));
+            rotatedBefore = monoNowUs();
+            feeder.join();
+            blocker.join();
+
+            QTRY_COMPARE(monitor.value(kState).raw, qint64(2));
+            monitor.stopArchive();
+        }
+
+        /* Начало второго файла - не позже его первой датаграммы; схемы - в его начале. */
+        RecordReader reader;
+        Datagram d;
+        int data = 0;
+
+        QVERIFY(reader.open(second));
+        QVERIFY(reader.startMonoUs() >= fedAfter);
+        QVERIFY(reader.startMonoUs() < rotatedBefore);
+
+        while (reader.next(d)) {
+            QVERIFY(d.pcUs >= reader.startMonoUs());
+
+            if (isKnownSchema(d)) {
+                QCOMPARE(d.pcUs, reader.startMonoUs());
+            } else {
+                data++;
+            }
+        }
+
+        QCOMPARE(data, 1);
+
+        /* Второй файл сам по себе: датаграмма на месте. */
+        Player player;
+        QString error;
+
+        QVERIFY2(player.open(second, &error), qPrintable(error));
+        player.seek(player.duration());
+        QCOMPARE(player.value(kState).raw, qint64(2));
+        QCOMPARE(player.value(kAdc).number, 200.0);
+
+        /* Оба файла - один архив без перекрытия, обе смены на месте. */
+        QVERIFY2(player.open(QStringList{first, second}, &error), qPrintable(error));
+        QVERIFY2(player.fileNote().isEmpty(), qPrintable(player.fileNote()));
+
+        const QVector<Value> history = player.history(kState, 0, player.duration());
+
+        QCOMPARE(history.size(), 2);
+        QCOMPARE(history[1].raw, qint64(2));
+        QCOMPARE(player.marks().size(), 1);
     }
 
     void archiveOffAndBadPath()

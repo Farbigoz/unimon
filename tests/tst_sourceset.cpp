@@ -203,7 +203,7 @@ private slots:
         QCOMPARE(sources.serial()->thread(), thread);
     }
 
-    /* Пачка доходит до приёмника, когда она уже в файле. */
+    /* Пачка доходит до приёмника, когда она уже в записи (в начатом блоке файла или на диске). */
     void writerGetsBatchBeforeSinks()
     {
         QTemporaryDir dir;
@@ -221,8 +221,11 @@ private slots:
         QVERIFY(ok);
 
         connect(&sources, &SourceSet::datagrams, &context, [&](const QVector<um::Datagram> &batch) {
+            quint64 records = 0;
+
             seen += batch.size();
-            inFile.append(readBack(path).size());
+            sources.io([&] { records = sources.writer()->records(); });
+            inFile.append(static_cast<int>(records));
         });
 
         constexpr int kCount = 20;
@@ -237,6 +240,9 @@ private slots:
         for (int i = 0; i < inFile.size(); i++) {
             QVERIFY2(inFile[i] >= i + 1, qPrintable(QStringLiteral("пачка %1: в файле %2").arg(i).arg(inFile[i])));
         }
+
+        sources.io([&] { sources.writer()->close(); });
+        QCOMPARE(readBack(path).size(), kCount);
     }
 
     void feedGoesToWriterAndSinks()
