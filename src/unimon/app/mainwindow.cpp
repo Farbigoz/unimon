@@ -5,6 +5,8 @@
 #include "unimon/agent/mcpserver.h"
 
 #include "unimon/engine/engine.h"
+#include "unimon/engine/player.h"
+#include "unimon/app/archiveview.h"
 #include "unimon/app/exportdialog.h"
 #include "unimon/app/icons.h"
 #include "unimon/app/plottab.h"
@@ -27,6 +29,7 @@
 #include <QDockWidget>
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QEventLoop>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHeaderView>
@@ -44,12 +47,15 @@
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTextBrowser>
+#include <QThread>
 #include <QTimer>
 #include <QToolBar>
 #include <QToolButton>
 #include <QTreeView>
 #include <QUrl>
 #include <QVBoxLayout>
+
+#include <atomic>
 
 namespace um {
 
@@ -61,8 +67,21 @@ constexpr int kMessageMs = 10000;
 const QString kCaptureSuffix = QStringLiteral(".umrec");
 const QString kWorkspaceSuffix = QStringLiteral(".unimon");
 
-/* Больше этого архив открывается заметно долго: сначала спрашиваем. */
+/* Больше этого захват без единого индекса целиком не открываем: по участкам медленно, но в память влезает. */
 constexpr qint64 kBigArchiveBytes = 4 * kGiB;
+
+/* Поток для одной функции: открытие архива с построением индексов идёт, пока окно отвечает. */
+class FnThread : public QThread
+{
+public:
+    explicit FnThread(std::function<void()> fn) : m_fn(std::move(fn)) {}
+
+protected:
+    void run() override { m_fn(); }
+
+private:
+    std::function<void()> m_fn;
+};
 
 /* Приставка частей архива, который пишет сам unimon. */
 const QString kArchivePrefix = QStringLiteral("unimon");
@@ -167,6 +186,8 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     resize(1500, 900);
 
     m_engine = new Engine(this);
+    m_archiveView = new ArchiveView(this);
+    m_archiveThreshold = Player::kWholeLimitBytes;
     m_model = new SignalTreeModel(m_engine->registry(), this);
     m_filter = new SignalFilterModel(this);
     m_filter->setSourceModel(m_model);
@@ -499,6 +520,14 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
         }
 
         m_query->setFiles(files);
+
+        /* Архив по участкам: графики рисуют его сводку и участки, агент получает обзор и load_window. */
+        m_archiveView->setReader(m_engine->archive());
+
+        if (m_query->archive() != m_engine->archive()) {
+            m_query->setArchive(m_engine->archive(), m_engine->archive() != nullptr);
+        }
+
         updateTitle();
         updateCaptureActions();
         updateAgentState();
@@ -765,13 +794,21 @@ void MainWindow::updateCaptureActions()
 
     /* Захват в папку уже на диске: сохранять нечего, части открываются одним захватом. */
     const bool inFolder = m_engine->isFolderCapture() && state != Engine::CaptureState::File;
+    const bool byParts = state == Engine::CaptureState::File && m_engine->archive();
 
-    m_saveCapture->setEnabled(any && !inFolder);
-    m_saveCapture->setToolTip(inFolder ? QStringLiteral("Сохранить захват (Ctrl+S)\nЗахват уже записан в папку архива %1 частями, "
-                                                        "сохранять его не нужно.\nОткрыть части одним захватом - "
-                                                        "«Захват → Открыть папку архива…».")
-                                             .arg(QDir::toNativeSeparators(m_engine->captureFolder()))
-                                       : kSaveTip);
+    m_saveCapture->setEnabled(any && !inFolder && !byParts);
+
+    if (inFolder) {
+        m_saveCapture->setToolTip(QStringLiteral("Сохранить захват (Ctrl+S)\nЗахват уже записан в папку архива %1 частями, "
+                                                 "сохранять его не нужно.\nОткрыть части одним захватом - "
+                                                 "«Захват → Открыть папку архива…».")
+                                      .arg(QDir::toNativeSeparators(m_engine->captureFolder())));
+    } else if (byParts) {
+        m_saveCapture->setToolTip(QStringLiteral("Сохранить захват (Ctrl+S)\nАрхив открыт по участкам: он уже на диске "
+                                                 "частями, одним файлом его не сохранить."));
+    } else {
+        m_saveCapture->setToolTip(kSaveTip);
+    }
     m_clearCapture->setEnabled(any);
     m_exportCsv->setEnabled(any);
 
@@ -832,6 +869,7 @@ PlotTab *MainWindow::createTab(const QString &name)
     auto *tab = new PlotTab(m_engine->registry());
 
     tab->view()->setDarkTheme(m_session.darkTheme);
+    tab->view()->setArchive(m_archiveView);
 
     /* Метки относятся к захвату: у всех графиков они общие. Метка, выбранная на графике, выделяется в списке. */
     tab->view()->setMarks(m_engine->marks());
@@ -1078,7 +1116,151 @@ bool MainWindow::openCaptureFile(const QString &path, QString *error)
     return openCaptureFiles(QStringList{path}, error);
 }
 
+bool MainWindow::wantsByParts(const QStringList &paths, qint64 *bytes) const
+{
+    QVector<CapturePart> parts;
+
+    /* Файлы, которые не складываются, - ошибка обычного открытия, с его текстом. */
+    if (!planCaptureFiles(paths, &parts)) {
+        return false;
+    }
+
+    qint64 total = 0;
+
+    for (const CapturePart &part : qAsConst(parts)) {
+        total += QFileInfo(part.path).size();
+    }
+
+    if (bytes) {
+        *bytes = total;
+    }
+
+    return total > m_archiveThreshold;
+}
+
 bool MainWindow::openCaptureFiles(const QStringList &paths, QString *error)
+{
+    return wantsByParts(paths, nullptr) ? openArchiveFiles(paths, error) : openWhole(paths, error);
+}
+
+bool MainWindow::openArchiveFiles(const QStringList &paths, QString *error)
+{
+    /* Пока индексы строятся, окно отвечает: второе открытие поверх первого не начинаем. */
+    if (m_openingArchive) {
+        if (error) {
+            *error = QStringLiteral("архив уже открывается");
+        }
+
+        return false;
+    }
+
+    m_openingArchive = true;
+
+    const bool ok = openArchiveNow(paths, error);
+
+    m_openingArchive = false;
+
+    return ok;
+}
+
+bool MainWindow::openArchiveNow(const QStringList &paths, QString *error)
+{
+    auto reader = std::make_shared<ArchiveReader>();
+    std::atomic<bool> cancel{false};
+    std::atomic<qint64> done{0};
+    std::atomic<qint64> total{0};
+    bool ok = false;
+    QString text;
+    const IndexProgress hook = m_archiveProgress;
+    const ArchiveOptions options = m_archiveOptions;
+
+    /* Индексы строятся в потоке (0,1 с на час записи): окно отвечает, полоса хода крутится, отмена работает. */
+    FnThread thread([&] {
+        ok = reader->open(paths, options,
+                          [&](const qint64 d, const qint64 t) {
+                              done = d;
+                              total = t;
+
+                              if (hook && !hook(d, t)) {
+                                  cancel = true;
+                              }
+
+                              return !cancel;
+                          },
+                          &text);
+    });
+
+    QProgressDialog progress(QStringLiteral("Открытие архива: индексы частей…"), QStringLiteral("Отмена"), 0, 1000, this);
+    QEventLoop loop;
+    QTimer poll;
+
+    progress.setWindowTitle(QStringLiteral("Открыть архив"));
+    progress.setWindowModality(Qt::WindowModal);
+    progress.setMinimumDuration(400);
+    progress.setAutoReset(false);
+    progress.setAutoClose(false);
+    progress.setValue(0);
+
+    poll.setInterval(50);
+    connect(&poll, &QTimer::timeout, &loop, [&] {
+        const qint64 all = total;
+
+        progress.setValue(all > 0 ? static_cast<int>(qBound<qint64>(0, done * 1000 / all, 1000)) : 0);
+
+        if (progress.wasCanceled()) {
+            cancel = true;
+        }
+    });
+
+    /* Сигнал из потока приходит очередью: и если поток кончится раньше exec, выход из цикла не потеряется. */
+    connect(&thread, &QThread::finished, &loop, &QEventLoop::quit, Qt::QueuedConnection);
+    thread.start();
+    poll.start();
+    loop.exec();
+    thread.wait();
+    poll.stop();
+    progress.reset();
+
+    if (!ok) {
+        if (error) {
+            *error = cancel ? QString() : text;
+        }
+
+        if (cancel) {
+            statusBar()->showMessage(QStringLiteral("Открытие архива отменено"), kMessageMs);
+        }
+
+        return false;
+    }
+
+    /* Ни одного индекса: по участкам каждый участок разбирался бы с начала архива. Небольшой - целиком, как раньше. */
+    const bool indexed = std::any_of(reader->parts().begin(), reader->parts().end(),
+                                     [](const ArchivePart &part) { return part.indexed; });
+    qint64 bytes = 0;
+
+    for (const ArchivePart &part : reader->parts()) {
+        bytes += QFileInfo(part.capture.path).size();
+    }
+
+    if (!indexed && bytes <= kBigArchiveBytes) {
+        return openWhole(paths, error);
+    }
+
+    if (!m_engine->openArchive(reader, error)) {
+        return false;
+    }
+
+    m_session.captureDir = QFileInfo(m_engine->captureFile()).absolutePath();
+
+    /* Весь период сразу: по сводке, подробности - по приближению. */
+    for (int i = 0; i < m_tabs->count(); i++) {
+        plot(i)->view()->fitAll();
+    }
+
+    return true;
+}
+
+bool MainWindow::openWhole(const QStringList &paths, QString *error)
 {
     QApplication::setOverrideCursor(Qt::WaitCursor);
 
@@ -1141,7 +1323,8 @@ void MainWindow::openFiles(const QStringList &paths)
 
     QString error;
 
-    if (!openCaptureFiles(captures, &error)) {
+    /* Отменённое открытие архива (пустой текст) - не ошибка. */
+    if (!openCaptureFiles(captures, &error) && !error.isEmpty()) {
         QMessageBox::warning(this, QStringLiteral("unimon"),
                              QStringLiteral("Не удалось открыть захват %1:\n%2").arg(fromFilesCount(captures.size()), error));
     }
@@ -1158,6 +1341,11 @@ void MainWindow::openFile(const QString &path)
     }
 
     if (isWorkspace ? openWorkspaceFile(path, &error) : openCaptureFile(path, &error)) {
+        return;
+    }
+
+    /* Открытие архива отменили: прежний захват на месте, сообщать не о чем. */
+    if (!isWorkspace && error.isEmpty()) {
         return;
     }
 
@@ -1267,34 +1455,14 @@ void MainWindow::askOpenArchiveFolder()
         }
     }
 
-    /* Захват открывается целиком в память: большой архив - долго, и может не поместиться. */
-    const QStringList parts = archiveParts(folder, prefix);
-    qint64 total = 0;
-
-    for (const QString &part : parts) {
-        total += QFileInfo(part).size();
-    }
-
-    if (total > kBigArchiveBytes) {
-        const auto answer = QMessageBox::question(
-            this, QStringLiteral("Открыть папку архива"),
-            QStringLiteral("В архиве %1, всего %2. Захват открывается целиком: такой объём откроется долго и может "
-                           "не поместиться в память.\nОткрыть?")
-                .arg(partsCount(parts.size()), formatSize(total)),
-            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
-
-        if (answer != QMessageBox::Yes) {
-            return;
-        }
-    }
-
+    /* Большой архив открывается по участкам (openCaptureFiles): спрашивать об объёме не нужно. */
     if (!confirmErase()) {
         return;
     }
 
     QString error;
 
-    if (!openArchiveFolder(folder, prefix, &error)) {
+    if (!openArchiveFolder(folder, prefix, &error) && !error.isEmpty()) {
         QMessageBox::warning(this, QStringLiteral("unimon"),
                              QStringLiteral("Не удалось открыть архив из папки %1:\n%2").arg(QDir::toNativeSeparators(folder), error));
     }
@@ -1344,6 +1512,13 @@ bool MainWindow::askSaveCapture()
     if (m_engine->isFolderCapture() && m_engine->captureState() != Engine::CaptureState::File) {
         statusBar()->showMessage(QStringLiteral("Захват уже записан в папку архива %1; открыть его целиком - «Захват → Открыть папку архива…»")
                                      .arg(QDir::toNativeSeparators(m_engine->captureFolder())),
+                                 kMessageMs);
+
+        return false;
+    }
+
+    if (m_engine->archive()) {
+        statusBar()->showMessage(QStringLiteral("Архив открыт по участкам: он уже на диске частями, одним файлом его не сохранить"),
                                  kMessageMs);
 
         return false;
@@ -1466,6 +1641,40 @@ void MainWindow::askExportCsv()
 
 bool MainWindow::exportCsvFile(const QString &path, const CsvExportOptions &options, QString *error)
 {
+    /* Архив по участкам: кусками по 10 минут, в памяти один кусок. */
+    if (const std::shared_ptr<const ArchiveReader> reader = m_engine->archive()) {
+        QProgressDialog progress(QStringLiteral("Экспорт в CSV: %1").arg(QFileInfo(path).fileName()), QStringLiteral("Отмена"),
+                                 0, 1000, this);
+
+        progress.setWindowTitle(QStringLiteral("Экспорт в CSV"));
+        progress.setWindowModality(Qt::WindowModal);
+        progress.setMinimumDuration(500);
+        progress.setAutoReset(false);
+
+        const CsvExportResult result = reader->exportCsv(options, path, [&progress](const qint64 done, const qint64 total) {
+            progress.setValue(total > 0 ? static_cast<int>(qBound<qint64>(0, done * 1000 / total, 1000)) : 0);
+
+            return !progress.wasCanceled();
+        });
+
+        if (result.ok) {
+            statusBar()->showMessage(QStringLiteral("Экспортировано строк: %1 → %2").arg(result.rows).arg(QDir::toNativeSeparators(path)),
+                                     kMessageMs);
+
+            return true;
+        }
+
+        if (error) {
+            *error = result.cancelled ? QString() : result.error;
+        }
+
+        if (result.cancelled) {
+            statusBar()->showMessage(QStringLiteral("Экспорт отменён"), kMessageMs);
+        }
+
+        return false;
+    }
+
     const Registry *registry = m_engine->registry();
     const quint64 trimmed = registry->historyTrimmed();
     QProgressDialog progress(QStringLiteral("Экспорт в CSV: %1").arg(QFileInfo(path).fileName()), QStringLiteral("Отмена"), 0,
@@ -1628,10 +1837,28 @@ void MainWindow::refresh()
 
     const Ingest::Totals &t = m_engine->ingest()->totals();
     const Registry *r = m_engine->registry();
+    const std::shared_ptr<const ArchiveReader> archive = m_engine->archive();
     QString text = QStringLiteral("Датаграмм: %1 · устройств: %2 · сигналов: %3")
                        .arg(t.datagrams)
                        .arg(r->deviceCount())
                        .arg(r->signalCount());
+
+    /* Архив по участкам не разобран: счётчики - из индексов частей. */
+    if (archive) {
+        quint64 packets = 0;
+        quint64 lost = 0;
+
+        for (int i = 0; i < archive->deviceCount(); i++) {
+            packets += archive->device(i).packets;
+            lost += archive->device(i).lostPackets;
+        }
+
+        text = QStringLiteral("Пакетов: %1 · устройств: %2 · сигналов: %3").arg(packets).arg(r->deviceCount()).arg(r->signalCount());
+
+        if (lost) {
+            text += QStringLiteral(" · потеряно: %1").arg(lost);
+        }
+    }
 
     if (t.unknown) {
         text += QStringLiteral(" · неопознанных: %1").arg(t.unknown);
@@ -1676,10 +1903,15 @@ void MainWindow::refresh()
         capture = QStringLiteral("Захват остановлен · %1 · начат %2").arg(length, started);
         break;
     case Engine::CaptureState::File:
-        capture = QStringLiteral("Захват %1 · %2 · записан %3")
-                      .arg(m_engine->captureParts().size() > 1 ? fromFilesCount(m_engine->captureParts().size())
-                                                                : QStringLiteral("из файла"),
-                           length, started);
+        if (archive) {
+            capture = QStringLiteral("Архив по участкам · %1 · %2 · записан %3")
+                          .arg(partsCount(archive->parts().size()), length, started);
+        } else {
+            capture = QStringLiteral("Захват %1 · %2 · записан %3")
+                          .arg(m_engine->captureParts().size() > 1 ? fromFilesCount(m_engine->captureParts().size())
+                                                                    : QStringLiteral("из файла"),
+                               length, started);
+        }
         break;
     }
 

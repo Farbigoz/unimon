@@ -206,13 +206,22 @@ public:
     /*
      * Открывает большой архив по участкам (ArchiveReader): индексы частей
      * (недостающие строятся, progress - ход и отмена) и весь период, без разбора
-     * данных. Реестр остаётся пустым: подробные участки грузят по запросу
-     * (archive()->loadWindow, ArchiveWindowLoader). Метки и файлы - как у
+     * данных. В реестре - очертание архива (ArchiveReader::fillOutline):
+     * устройства с интервалами приёма за весь период, сигналы с описанием и
+     * значением на конец архива, без истории; подробные участки грузят по
+     * запросу (archive()->loadWindow, ArchiveWindowLoader). Метки и файлы - как у
      * openCaptures; одним файлом такой архив не сохраняется. Если архив не
      * открылся или прервано, текущее состояние не меняется.
      */
     bool openArchive(const QStringList &paths, const ArchiveOptions &options = ArchiveOptions(),
                      const IndexProgress &progress = IndexProgress(), QString *error = nullptr);
+
+    /*
+     * То же с уже открытым читателем (например, открытым в другом потоке с полосой
+     * хода): архив больше никто не меняет, дальше он только читается. false -
+     * читатель не открыт (состояние не меняется).
+     */
+    bool openArchive(std::shared_ptr<ArchiveReader> reader, QString *error = nullptr);
 
     /* Архив, открытый openArchive; иначе nullptr. */
     std::shared_ptr<const ArchiveReader> archive() const { return m_archive; }

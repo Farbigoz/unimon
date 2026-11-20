@@ -58,6 +58,18 @@
  * scaleChanged. В виде "состояние" у enum-сигналов цвет полосы зависит от значения,
  * а не от луча: одно значение - один цвет на всех лучах.
  *
+ * Большой архив, открытый по участкам (setArchive, ArchiveView): реестр - очертание
+ * архива (лучи, разрывы приёма и перезапуски за весь период), отсчёты - из архива.
+ * На отдалении луч рисуется по сводке (огибающая мин-макс у кривой, полосы по
+ * значению на конец интервала у состояний; участок по сводке чуть подкрашен, в
+ * углу графика - "сводка по ..."), а когда окно сужается до ArchiveView::detailSpanUs(),
+ * вокруг него в фоне грузится подробный участок, и в его пределах луч рисуется
+ * точно, как у захвата в памяти ("загрузка участка…" в углу, пока он грузится).
+ * Значения у имени, под указателем и в измерении - точные в участке; по сводке
+ * значение без смен в интервале точное, со сменами - размах или "было → стало",
+ * число смен между курсорами - примерное (по минутам индекса). Переход к смене
+ * (стрелки) работает по всему архиву, поиск значения - в пределах участка.
+ *
  * Время берётся из реестра (Registry::now): ось отсчитывается от начала захвата.
  * При слежении окно не уходит левее нуля: захват начинается с окна [0, ширина],
  * и оно едет, только когда "сейчас" дошло до его правого края. Пока часы идут,
@@ -89,10 +101,13 @@
 
 class QDialog;
 class QMenu;
+class QPainter;
 class QScrollBar;
 class QTimer;
 
 namespace um {
+
+class ArchiveView;
 
 /* Цвет полосы состояния по значению enum: 0 - приглушённый серый, остальные из палитры по кругу. */
 QColor stateValueColor(qint64 value);
@@ -326,6 +341,22 @@ public:
     /* Справка по управлению графиком для пользователя: все клавиши и действия мыши. */
     static QString helpText();
 
+    /* Большой архив по участкам (см. описание выше); nullptr - графики рисуют реестр. Объект общий для графиков. */
+    void setArchive(ArchiveView *archive);
+    ArchiveView *archive() const;
+
+    /*
+     * Отрезки луча row в текущем окне - то, что рисуется: отсчёты реестра (у архива -
+     * участка) или сводка архива. Пусто, если сигнала нет.
+     */
+    QVector<TraceRun> traceRuns(int row);
+
+    /* Надпись в углу графика архива: "сводка по 1 мин", "загрузка участка…"; пусто - всё окно подробно или архива нет. */
+    QString archiveBadgeText() const;
+
+    /* Разрешение сводки архива в текущем окне (кратно минуте индекса); 0 - архива нет. */
+    TimeUs archiveResolution() const;
+
 signals:
     void followChanged(bool on);
     void statusChanged(const QString &text);
@@ -361,9 +392,10 @@ private:
     using Trace = TraceLayout::Trace;
     using RowItem = TraceLayout::RowItem;
 
-    /* Цвета темы и флажки меток: waveformview_p.h. */
+    /* Цвета темы, флажки меток и кадр архива: waveformview_p.h. */
     struct Colors;
     struct Flag;
+    struct ArchiveFrame;
 
     /* waveformview.cpp: кадры, окно, строки на экране, полосы прокрутки, статус. */
     void tick();
@@ -436,6 +468,20 @@ private:
 
     /* Показать момент t: если он вне окна, окно встаёт на него серединой и слежение выключается. */
     void reveal(TimeUs t);
+
+    /* waveformarchive.cpp: большой архив - сводка, подробный участок, значения. */
+    bool archiveActive() const;
+    ArchiveFrame archiveFrame() const;
+    void collectTraceRuns(const Trace &trace, const QVector<AxisSpan> &spans, QVector<TraceRun> &out);
+    bool windowSignal(const QString &path, const Registry **registry, int *signal) const;
+    QString archiveValueText(const Trace &trace, TimeUs t, bool shortForm);
+    QString archiveValueLabel(const Trace &trace);
+    bool archiveMeasure(Trace &trace);
+    TimeUs archiveSnap(TimeUs t) const;
+    bool archiveFindValue(const Trace &trace, const ValueQuery &query, TimeUs from, bool forward, bool inclusive,
+                          TimeUs *found);
+    void drawArchiveTint(QPainter &p, const QRect &plot);
+    void drawArchiveBadge(QPainter &p, const QRect &plot);
 
     /* waveformpaint.cpp: рисование. */
     const Colors &colors() const;
@@ -515,6 +561,7 @@ private:
 
     MarkStore *m_ownMarks;
     MarkStore *m_marks;
+    QPointer<ArchiveView> m_archive;
     QPointer<QDialog> m_findDialog;
 
     /* Курсор X1 до нажатия по шкале: двойной щелчок ставит закладку и возвращает X1 на место. */
@@ -530,6 +577,7 @@ private:
     /* Живут в пределах одного кадра; списки фигур не освобождаются, чтобы не выделять память на каждый луч. */
     QHash<int, QVector<AxisSpan>> m_spanCache;
     QVector<TraceRun> m_runs;
+    QVector<TraceRun> m_detailRuns; // отрезки участка архива, к ним приставляется сводка
     QVector<QLine> m_lines;
     QVector<QRect> m_rects;
     QVector<QRect> m_plates;

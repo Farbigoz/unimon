@@ -398,6 +398,14 @@ void WaveformView::fitAll()
     TimeUs first = now;
     bool any = false;
 
+    /* Архив по участкам: весь период (в реестре очертание, а не данные). */
+    if (archiveActive()) {
+        const TimeUs span = qMax(TimeAxis::kMinSpan, now);
+
+        setView(-span / 50, span + span / 25);
+        return;
+    }
+
     for (const Trace &trace : m_layout.traces()) {
         if (trace.signal < 0) {
             continue;

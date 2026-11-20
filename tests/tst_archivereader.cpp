@@ -1044,6 +1044,76 @@ private slots:
         QCOMPARE(got, expected);
     }
 
+    /*
+     * Экспорт кусками (ArchiveReader::exportCsv): мелкие куски, через стыки частей и
+     * промежуток, сигналы, появляющиеся позже начала, - тот же файл, что у полного
+     * разбора; отмена - файла нет.
+     */
+    void exportByChunks()
+    {
+        QTemporaryDir dir;
+        const QStringList paths = writeArchive(QDir(dir.path()));
+        Registry full;
+        Ingest fullIngest(&full);
+        ArchiveReader reader;
+        QString error;
+
+        QVERIFY(loadCaptureFiles(paths, &full, &fullIngest));
+        QVERIFY2(reader.open(paths, readerOptions(), IndexProgress(), &error), qPrintable(error));
+
+        const auto read = [](const QString &path) {
+            QFile file(path);
+
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+
+        CsvExportOptions options;
+
+        options.signalPaths = QStringList({QStringLiteral("3A/CH/STATE"), QStringLiteral("7A/CH/ADC"), QStringLiteral("3A/LOG/TEXT"),
+                                           QStringLiteral("3A/LOGIC/FSM"), QStringLiteral("5A/CH/MODE"), QStringLiteral("3A/ENV/TEMP")});
+        options.time = CsvTime::Both;
+        options.raw = true;
+
+        for (const TimeMode mode : {TimeMode::Pc, TimeMode::Device}) {
+            for (const CsvForm form : {CsvForm::Wide, CsvForm::Long}) {
+                for (const auto &range : {qMakePair(-CsvExportOptions::kUnbounded, CsvExportOptions::kUnbounded),
+                                          qMakePair(TimeUs(55 * kSec), TimeUs(175 * kSec)), qMakePair(TimeUs(0), TimeUs(30 * kSec))}) {
+                    const QString where = QStringLiteral("режим %1, форма %2, [%3, %4]")
+                                              .arg(int(mode))
+                                              .arg(int(form))
+                                              .arg(range.first)
+                                              .arg(range.second);
+
+                    options.timeMode = mode;
+                    options.form = form;
+                    options.from = range.first;
+                    options.to = range.second;
+
+                    const QString expected = dir.filePath(QStringLiteral("full.csv"));
+                    const QString got = dir.filePath(QStringLiteral("chunks.csv"));
+
+                    QVERIFY(exportCsvFile(full, options, expected).ok);
+
+                    const CsvExportResult result = reader.exportCsv(options, got, CsvProgress(), 7 * kSec);
+
+                    QVERIFY2(result.ok, qPrintable(where + QStringLiteral(": ") + result.error));
+                    QVERIFY2(read(got) == read(expected), qPrintable(where));
+                }
+            }
+        }
+
+        /* Отмена посреди - файла нет. */
+        int calls = 0;
+        const QString cancelled = dir.filePath(QStringLiteral("cancelled.csv"));
+        const CsvExportResult result =
+            reader.exportCsv(options, cancelled, [&calls](qint64, qint64) { return ++calls < 3; }, 7 * kSec);
+
+        QVERIFY(!result.ok);
+        QVERIFY(result.cancelled);
+        QVERIFY(result.error.isEmpty());
+        QVERIFY(!QFileInfo::exists(cancelled));
+    }
+
     /* Агент на архиве по участкам: обзор, сводка без разбора, подробный участок по запросу. */
     void agentToolsByParts()
     {
@@ -1061,7 +1131,42 @@ private slots:
         QVERIFY(engine.archive());
         QCOMPARE(engine.captureState(), Engine::CaptureState::File);
         QCOMPARE(engine.captureFiles(), paths);
-        QCOMPARE(engine.registry()->signalCount(), 0);
+
+        /* В реестре - очертание: те же устройства и сигналы, без истории, значение на конец архива, часы на конце. */
+        const Registry &outline = *engine.registry();
+
+        QCOMPARE(outline.signalCount(), full.signalCount());
+        QCOMPARE(outline.deviceCount(), full.deviceCount());
+        QCOMPARE(outline.now(), full.now());
+        QVERIFY(!outline.clockRunning());
+
+        for (int i = 0; i < full.signalCount(); i++) {
+            const SignalInfo &a = full.signal(i);
+            const int id = outline.findSignal(a.path);
+
+            QVERIFY2(id >= 0, qPrintable(a.path));
+
+            const SignalInfo &b = outline.signal(id);
+
+            QCOMPARE(b.kind, a.kind);
+            QVERIFY(b.series.size() <= 1);
+
+            if (a.series.isEmpty() || a.path == kAdc5) {
+                continue;
+            }
+
+            QCOMPARE(Registry::formatValue(b, b.series.lastValue()), Registry::formatValue(a, a.series.lastValue()));
+        }
+
+        for (int i = 0; i < full.deviceCount(); i++) {
+            const DeviceInfo &a = full.device(i);
+            const DeviceInfo &b = outline.device(i);
+
+            QCOMPARE(b.name, a.name);
+            QCOMPARE(b.stats.packets, a.stats.packets);
+            QCOMPARE(b.clock.restarts(), a.clock.restarts());
+        }
+
         QVERIFY(!engine.saveCapture(dir.filePath(QStringLiteral("one.umrec")), &error));
         QVERIFY(error.contains(QStringLiteral("по участкам")));
 

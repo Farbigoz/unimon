@@ -6,6 +6,7 @@
  * Не для подключения снаружи.
  */
 
+#include "unimon/app/archiveview.h"
 #include "unimon/app/waveformview.h"
 
 #include <QColor>
@@ -81,6 +82,20 @@ struct WaveformView::Colors {
     QColor markText;
     QColor agentMark; // метки агента
     const QColor *palette;
+};
+
+/*
+ * Что показывает окно графика у большого архива: разрешение сводки и часть окна,
+ * которую покрывает подробный участок ([detailFrom, detailTo), пусто - нет).
+ */
+struct WaveformView::ArchiveFrame {
+    bool active = false;
+    TimeUs resolution = 0;
+    bool detail = false;
+    TimeUs detailFrom = 0;
+    TimeUs detailTo = 0;
+    bool summary = false; // часть архива в окне рисуется по сводке
+    bool loading = false;
 };
 
 /* Флажок метки на шкале (по одному на видимую метку в окне, index - номер в marks()->marks()). */

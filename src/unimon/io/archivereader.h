@@ -59,6 +59,7 @@
  * ArchiveWindow::moveToThread или ArchiveWindowLoader (фон, отмена, ход).
  */
 
+#include "unimon/core/csvexport.h"
 #include "unimon/core/marks.h"
 #include "unimon/io/partindex.h"
 
@@ -286,6 +287,18 @@ public:
     int findSignal(const QString &path) const { return m_signalByPath.value(path, -1); }
     int signalDevice(int signal) const { return m_signalDevice.value(signal, -1); }
 
+    /*
+     * Наполняет реестр очертанием архива - для показа всего периода, когда
+     * данные грузятся участками (unimon): реестр сбрасывается, в нём устройства
+     * с интервалами приёма за весь архив и счётчиками пакетов, группы и сигналы
+     * с описанием на конец архива. Интервалы приёма - по часам ПК (в режиме
+     * "время устройства" те же), эпохи пронумерованы по порядку. У сигнала
+     * вместо истории - значение на конец архива (один отсчёт в начале интервала
+     * сводки, где сигнал менялся в последний раз) и число смен за архив. Часы
+     * реестра встают на конце архива, начало по календарю - startWallMs().
+     */
+    void fillOutline(Registry *registry) const;
+
     /* ---- Сводка ---- */
 
     /* Интервал индексов (60 с) и интервал сводки в памяти (кратный ему). */
@@ -337,6 +350,21 @@ public:
      */
     bool extendWindow(ArchiveWindow *window, TimeUs toUs, TimeUs keepFromUs, QString *error = nullptr,
                       const IndexProgress &progress = IndexProgress()) const;
+
+    /*
+     * Экспорт истории сигналов в CSV (core/csvexport.h) кусками по chunkUs: куски
+     * разбираются по очереди (loadWindow с запасом kExportMarginUs), в памяти -
+     * один кусок, а не весь архив. Файл тот же, что у экспорта архива,
+     * разобранного целиком; сигнал, которого в куске ещё нет, - пустые ячейки.
+     * Границы options.from и options.to - на оси архива; без границ - весь
+     * архив. progress - (done, total) в микросекундах оси архива, false -
+     * отменить. Файл пишется через QSaveFile: при ошибке и отмене его нет.
+     */
+    static constexpr TimeUs kExportMarginUs = 60000000;
+    static constexpr TimeUs kExportChunkUs = 600000000;
+
+    CsvExportResult exportCsv(const CsvExportOptions &options, const QString &path,
+                              const CsvProgress &progress = CsvProgress(), TimeUs chunkUs = kExportChunkUs) const;
 
 private:
     struct PartData;

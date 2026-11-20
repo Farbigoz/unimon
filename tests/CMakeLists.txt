@@ -62,7 +62,8 @@ unimon_add_test(tst_multicapture)
 unimon_add_test(tst_archivefolder)
 unimon_add_test(tst_partindex)
 unimon_add_test(tst_archivereader)
+unimon_add_test(tst_archiveview)
 
 # Тесты окон делят буфер обмена, фокус и указатель мыши: параллельно друг с другом они
 # мешают друг другу (подсказки, ссылки в буфере). С остальными тестами идут параллельно.
-set_tests_properties(tst_waveformview tst_mainwindow tst_markspanel PROPERTIES RESOURCE_LOCK desktop)
+set_tests_properties(tst_waveformview tst_mainwindow tst_markspanel tst_archiveview PROPERTIES RESOURCE_LOCK desktop)

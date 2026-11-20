@@ -12,9 +12,20 @@
  * архива частями - "Захват → Запись захвата…" (RecordingDialog); выбор
  * запоминается в сеансе. Части папки открываются одним захватом:
  * "Захват → Открыть папку архива…".
+ *
+ * Большой захват (файлы вместе больше archiveThreshold(), по умолчанию 256 МБ, как
+ * Player::ArchiveMode::Auto) открывается по участкам: индексы частей строятся в
+ * фоне с полосой хода и отменой (отмена оставляет прежний захват), дальше на
+ * графиках сразу весь период по сводке, а подробный участок грузится по
+ * приближению (ArchiveView, Engine::openArchive). Если ни одного индекса нет и
+ * не построилось (например, папка только для чтения), захват до 4 ГБ
+ * открывается целиком, как раньше. Сохранить такой архив одним файлом нельзя
+ * (действие закрыто), экспорт в CSV идёт кусками, агент работает с архивом по
+ * участкам (archive_overview, archive_summary, load_window).
  */
 
 #include "unimon/app/workspace.h"
+#include "unimon/io/archivereader.h"
 
 #include <QMainWindow>
 #include <QSet>
@@ -30,6 +41,7 @@ class QTreeView;
 
 namespace um {
 
+class ArchiveView;
 class Engine;
 class PlotTab;
 class SignalFilterModel;
@@ -69,8 +81,32 @@ public:
     bool saveWorkspaceFile(const QString &path, QString *error = nullptr);
     bool openCaptureFile(const QString &path, QString *error = nullptr);
 
-    /* Несколько последовательных файлов одним захватом (Engine::openCaptures). */
+    /*
+     * Несколько последовательных файлов одним захватом (Engine::openCaptures); вместе
+     * больше archiveThreshold() - по участкам (openArchiveFiles). Отмена открытия
+     * архива - false с пустым error.
+     */
     bool openCaptureFiles(const QStringList &paths, QString *error = nullptr);
+
+    /*
+     * Файлы по участкам при любом объёме: индексы частей строятся в потоке, пока
+     * полоса хода крутится (отмена - false с пустым error, прежний захват остаётся).
+     * Если ни одного индекса нет и захват не больше 4 ГБ - целиком.
+     */
+    bool openArchiveFiles(const QStringList &paths, QString *error = nullptr);
+
+    /* С какого объёма файлов захват открывается по участкам; по умолчанию Player::kWholeLimitBytes (256 МБ). */
+    qint64 archiveThreshold() const { return m_archiveThreshold; }
+    void setArchiveThreshold(qint64 bytes) { m_archiveThreshold = bytes; }
+
+    /* Настройки чтения архива по участкам (индексы, сводка в памяти). */
+    void setArchiveOptions(const ArchiveOptions &options) { m_archiveOptions = options; }
+
+    /* Ход открытия архива сверх полосы хода: зовётся из потока открытия, false - прервать. Нужно тестам. */
+    void setArchiveOpenProgress(IndexProgress progress) { m_archiveProgress = std::move(progress); }
+
+    /* Архив на графиках: сводка и подробный участок, общие для всех вкладок. */
+    ArchiveView *archiveView() const { return m_archiveView; }
     bool saveCaptureFile(const QString &path, QString *error = nullptr);
 
     /*
@@ -157,6 +193,9 @@ private:
     QString mcpUrl() const;
     QString shortcutsHtml() const;
 
+    bool openWhole(const QStringList &paths, QString *error);
+    bool openArchiveNow(const QStringList &paths, QString *error);
+    bool wantsByParts(const QStringList &paths, qint64 *bytes) const;
     void askOpenCapture();
     void askOpenArchiveFolder();
     void askRecording();
@@ -190,6 +229,11 @@ private:
     SourcesPanel *m_sources = nullptr;
     MarksPanel *m_marksPanel = nullptr;
     CaptureQuery *m_query = nullptr;
+    ArchiveView *m_archiveView = nullptr;
+    qint64 m_archiveThreshold = 256 * 1024 * 1024;
+    ArchiveOptions m_archiveOptions;
+    IndexProgress m_archiveProgress;
+    bool m_openingArchive = false;
     McpServer *m_mcp = nullptr;
     QAction *m_mcpAction = nullptr;
     quint64 m_agentRequests = 0;

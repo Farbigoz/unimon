@@ -286,11 +286,13 @@ public:
             return m_result;
         }
 
-        if (m_options.bom) {
+        if (m_options.bom && !m_options.continuation) {
             m_buffer.append("\xEF\xBB\xBF");
         }
 
-        header();
+        if (!m_options.continuation) {
+            header();
+        }
 
         const bool ok = (m_options.form == CsvForm::Wide) ? wide() : longForm();
 
@@ -540,7 +542,10 @@ private:
         TimeUs last = std::numeric_limits<TimeUs>::min();
 
         if (m_options.hasFrom()) {
-            wideRow(m_options.from);
+            if (!m_options.continuation) {
+                wideRow(m_options.from);
+            }
+
             last = m_options.from;
         }
 
@@ -592,7 +597,9 @@ private:
         /* Состояние на начало участка: строка на каждый сигнал, неизвестное значение - пустое. */
         if (m_options.hasFrom()) {
             for (const auto &c : m_columns) {
-                longRow(m_options.from, *c, c->known(m_options.from));
+                if (!m_options.continuation) {
+                    longRow(m_options.from, *c, c->known(m_options.from));
+                }
             }
 
             last = m_options.from;

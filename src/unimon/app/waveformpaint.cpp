@@ -234,6 +234,11 @@ void WaveformView::paintEvent(QPaintEvent *)
 
     m_spanCache.clear();
 
+    /* Большой архив: узкое окно просит подробный участок (в фоне; готовый или загружаемый не перезапрашивается). */
+    if (archiveActive()) {
+        m_archive->request(m_axis.start(), m_axis.end());
+    }
+
     /* Вид сигнала (а с ним высота строки) может смениться с новой схемой: строки считаем раз за кадр заново. */
     m_layout.invalidateRows();
 
@@ -243,6 +248,10 @@ void WaveformView::paintEvent(QPaintEvent *)
 
     p.fillRect(rect(), c.background);
     p.fillRect(0, kRuler, nameWidth(), height() - kRuler, c.panel);
+
+    if (archiveActive()) {
+        drawArchiveTint(p, plot);
+    }
 
     drawRuler(p, plot, flags);
 
@@ -272,6 +281,10 @@ void WaveformView::paintEvent(QPaintEvent *)
     p.restore();
 
     drawCursors(p, plot, flags);
+
+    if (archiveActive()) {
+        drawArchiveBadge(p, plot);
+    }
 
     p.setPen(c.grid);
     p.drawLine(nameWidth() - 1, 0, nameWidth() - 1, height());
@@ -427,7 +440,7 @@ void WaveformView::drawRow(QPainter &p, const int row, const QRect &plot, const 
             }
         }
 
-        collectRuns(reader, spans, m_axis.start(), m_axis.end(), usPerPixel(), m_runs);
+        collectTraceRuns(trace, spans, m_runs);
 
         switch (m_layout.effectiveStyle(trace)) {
         case TraceStyle::Bit:
@@ -443,7 +456,7 @@ void WaveformView::drawRow(QPainter &p, const int row, const QRect &plot, const 
         }
         p.restore();
 
-        valueText = valueLabel(s, spans, reader);
+        valueText = archiveActive() ? archiveValueLabel(trace) : valueLabel(s, spans, reader);
     } else {
         valueText = QStringLiteral("ожидается");
     }

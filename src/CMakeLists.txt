@@ -113,6 +113,8 @@ endif()
 
 # ui: окна приложения. Отдельной библиотекой, чтобы их можно было поднять в тестах.
 add_library(unimon_ui STATIC
+    unimon/app/archiveview.cpp
+    unimon/app/archiveview.h
     unimon/app/exportdialog.cpp
     unimon/app/exportdialog.h
     unimon/app/icons.cpp
@@ -132,6 +134,7 @@ add_library(unimon_ui STATIC
     unimon/app/waveformview.cpp
     unimon/app/waveformview.h
     unimon/app/waveformview_p.h
+    unimon/app/waveformarchive.cpp
     unimon/app/waveforminput.cpp
     unimon/app/waveformmeasure.cpp
     unimon/app/waveformmenus.cpp

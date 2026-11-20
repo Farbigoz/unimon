@@ -568,13 +568,25 @@ bool Engine::openArchive(const QStringList &paths, const ArchiveOptions &options
         return false;
     }
 
+    return openArchive(reader, error);
+}
+
+bool Engine::openArchive(std::shared_ptr<ArchiveReader> reader, QString *error)
+{
+    if (!reader || !reader->isOpen()) {
+        if (error) {
+            *error = QStringLiteral("архив не открыт");
+        }
+
+        return false;
+    }
+
     stopSources();
     m_acceptLive = false;
 
-    m_registry.reset();
+    /* Весь период без данных: устройства, интервалы приёма, сигналы и значения на конец архива. */
     m_ingest.reset(false);
-    m_registry.stopClock(reader->durationUs());
-    m_registry.setOriginWallMs(reader->startWallMs());
+    reader->fillOutline(&m_registry);
     m_sources->io([this] { m_sources->writer()->forgetSchemas(); });
 
     m_archive = reader;

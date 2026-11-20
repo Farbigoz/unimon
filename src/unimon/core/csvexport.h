@@ -87,6 +87,14 @@ struct CsvExportOptions {
     QChar decimal = QLatin1Char(',');   // ',' или '.'
     bool bom = true;                    // UTF-8 с меткой порядка байтов: Excel тогда не путает кодировку
 
+    /*
+     * Продолжение уже начатого файла (экспорт большого архива кусками, см.
+     * ArchiveReader::exportCsv): без BOM и заголовка, строки на момент from нет -
+     * пишутся только смены позже from, а значения на from служат началом
+     * протяжки. Куски [from, to] подряд дают тот же файл, что один экспорт.
+     */
+    bool continuation = false;
+
     bool hasFrom() const { return from != -kUnbounded; }
     bool hasTo() const { return to != kUnbounded; }
 };

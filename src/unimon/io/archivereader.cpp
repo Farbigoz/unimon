@@ -9,6 +9,7 @@
 #include <QMutex>
 #include <QMutexLocker>
 #include <QPointer>
+#include <QSaveFile>
 #include <QThread>
 
 #include <algorithm>
@@ -754,6 +755,124 @@ int ArchiveReader::partAt(const TimeUs t) const
 int ArchiveReader::findDevice(const QString &name) const
 {
     return m_deviceByName.value(name, -1);
+}
+
+void ArchiveReader::fillOutline(Registry *registry) const
+{
+    registry->reset();
+
+    QVector<int> deviceIds;
+    QVector<TimeUs> lastReception;
+
+    for (const ArchiveDevice &dev : m_devices) {
+        const int id = registry->ensureDevice(dev.name, dev.origin);
+        DeviceInfo &info = registry->device(id);
+        DeviceClock::State clock;
+        quint32 epoch = 0;
+
+        /*
+         * Время устройства - время ПК: сдвиги эпох в индексах отсчитаны от начала
+         * своих частей, а на оси всего архива интервалы приёма нужны только для
+         * разрывов и перезапусков. Эпохи частей разных процессов начинаются с
+         * нуля - нумеруем заново, по порядку.
+         */
+        for (int k = 0; k < dev.segments.size(); k++) {
+            ClockSegment s = dev.segments[k];
+
+            if (k > 0 && s.epoch != dev.segments[k - 1].epoch) {
+                epoch++;
+            }
+
+            s.epoch = epoch;
+            s.startDev = s.startPc;
+            s.endDev = s.endPc;
+            s.offset = 0;
+            clock.segments.append(s);
+        }
+
+        if (!clock.segments.isEmpty()) {
+            clock.nextEpoch = epoch + 1;
+            clock.lastPc = clock.segments.last().endPc;
+            clock.lastDev = clock.lastPc;
+            clock.curDev = clock.lastPc;
+        }
+
+        info.clock.restoreState(clock);
+        info.stats.packets = dev.packets;
+        info.stats.lostPackets = dev.lostPackets;
+        info.stats.duplicates = dev.duplicates;
+        info.stats.undecoded = dev.undecoded;
+        deviceIds.append(id);
+        lastReception.append(clock.lastPc);
+    }
+
+    for (int i = 0; i < signalCount(); i++) {
+        const SignalInfo &s = m_signals[static_cast<size_t>(i)];
+        const int d = signalDevice(i);
+
+        if (d < 0 || d >= deviceIds.size()) {
+            continue;
+        }
+
+        /* Путь "устройство/группа/поле": группа - то, что между устройством и полем. */
+        const QString prefix = m_devices[static_cast<size_t>(d)].name + QLatin1Char('/');
+        const int groupLength = s.path.size() - prefix.size() - s.name.size() - 1;
+
+        if (!s.path.startsWith(prefix) || groupLength <= 0) {
+            continue;
+        }
+
+        SignalDesc desc;
+
+        desc.kind = s.kind;
+        desc.bitWidth = s.bitWidth;
+        desc.dict = s.dict;
+        desc.unit = s.unit;
+        desc.scale = s.scale;
+        desc.offset = s.offset;
+        desc.format = s.format;
+
+        const int group = registry->ensureGroup(deviceIds[d], s.path.mid(prefix.size(), groupLength));
+        SignalInfo &info = registry->signal(registry->defineSignal(group, s.name, desc));
+
+        /* Значение на конец и число смен - по сводке в памяти. */
+        const QVector<SignalSummary> buckets = signalSummary(i, -m_coarseUs, m_duration + m_coarseUs, m_coarseUs);
+        SignalSeries::Tail tail;
+        TimeUs changedAt = 0;
+
+        for (const SignalSummary &b : buckets) {
+            tail.stored += b.changes;
+
+            if (b.changes > 0) {
+                changedAt = qMax<TimeUs>(0, b.startUs);
+            }
+        }
+
+        if (!buckets.isEmpty() && buckets.last().known) {
+            const SignalSummary &last = buckets.last();
+
+            tail.hasLast = true;
+            tail.pc = changedAt;
+            tail.dev = changedAt;
+            tail.lastSeenPc = qMax(changedAt, lastReception[d]);
+            tail.lastSeenDev = tail.lastSeenPc;
+            tail.stored = qMax<quint64>(tail.stored, 1);
+
+            /* Строки - своей таблицей: таблицы читателя общие для потоков, их не трогаем. */
+            if (s.kind == ValueKind::Text) {
+                info.texts = std::make_shared<TextTable>();
+                tail.value = info.texts->intern(last.lastText);
+            } else {
+                tail.value = last.last;
+            }
+        }
+
+        tail.received = tail.stored;
+        info.series.restoreTail(tail);
+    }
+
+    registry->stopClock(m_duration);
+    registry->setOriginWallMs(startWallMs());
 }
 
 std::shared_ptr<const PartIndex> ArchiveReader::index(const int part, QString *error) const
@@ -1544,6 +1663,141 @@ bool ArchiveReader::heldPendingLater(const int part, const TimeUs fromUs, const 
     Ingest ingest(&registry);
 
     return idx->restore(cp, &registry, &ingest, offset) && ingest.oldestHeldPc() < toUs;
+}
+
+/* ---------------------------------------------------------------- экспорт */
+
+CsvExportResult ArchiveReader::exportCsv(const CsvExportOptions &options, const QString &path,
+                                         const CsvProgress &progress, const TimeUs chunkUs) const
+{
+    CsvExportResult total;
+
+    if (!isOpen()) {
+        total.error = QStringLiteral("архив не открыт");
+        return total;
+    }
+
+    if (options.from > options.to) {
+        total.error = QStringLiteral("Начало участка позже его конца.");
+        return total;
+    }
+
+    QSaveFile file(path);
+
+    if (!file.open(QIODevice::WriteOnly)) {
+        total.error = QStringLiteral("Не удалось открыть %1 на запись: %2").arg(path, file.errorString());
+        return total;
+    }
+
+    /*
+     * Куски [a, b]: первый - с заголовком и строкой на from, следующие - смены
+     * позже a (continuation). Участок куска - с запасом: ось экспорта может быть
+     * временем устройств, а участок - по времени ПК.
+     */
+    const TimeUs chunk = qMax<TimeUs>(1000000, chunkUs);
+    const TimeUs first = options.hasFrom() ? options.from : -kExportMarginUs;
+    const TimeUs end = options.hasTo() ? qMin(options.to, m_duration) : m_duration;
+    const TimeUs length = qMax<TimeUs>(1, end - first);
+    TimeUs a = first;
+    bool firstChunk = true;
+    bool last = false;
+    bool cancelled = false;
+
+    while (!last) {
+        const TimeUs b = a + chunk;
+
+        last = (b >= end);
+
+        CsvExportOptions o = options;
+
+        o.from = firstChunk ? options.from : a;
+        o.to = last ? options.to : b;
+        o.continuation = !firstChunk;
+
+        /* Ход куска - доля от 0 до 1000: первая половина - разбор участка, вторая - запись. */
+        const auto partProgress = [&](const qint64 permille) {
+            if (progress && !progress(qMin(length, a - first + chunk * qBound<qint64>(0, permille, 1000) / 1000), length)) {
+                cancelled = true;
+            }
+
+            return !cancelled;
+        };
+        QString text;
+        std::unique_ptr<ArchiveWindow> w =
+            loadWindow(a - kExportMarginUs, (last ? end : b) + kExportMarginUs, &text,
+                       [&partProgress](const qint64 done, const qint64 all) { return partProgress(all > 0 ? done * 500 / all : 0); });
+
+        if (!w) {
+            file.cancelWriting();
+            total.cancelled = cancelled;
+            total.error = cancelled ? QString() : text;
+            return total;
+        }
+
+        /* Сигнал, которого в куске ещё нет (появится позже), - пустой столбец с описанием из архива. */
+        Registry &registry = w->registry();
+
+        for (const QString &signalPath : options.signalPaths) {
+            const int id = findSignal(signalPath);
+            const int d = signalDevice(id);
+
+            if (registry.findSignal(signalPath) >= 0 || id < 0 || d < 0) {
+                continue;
+            }
+
+            const SignalInfo &s = signal(id);
+            const QString prefix = device(d).name + QLatin1Char('/');
+            const int groupLength = s.path.size() - prefix.size() - s.name.size() - 1;
+
+            if (!s.path.startsWith(prefix) || groupLength <= 0) {
+                continue;
+            }
+
+            SignalDesc desc;
+
+            desc.kind = s.kind;
+            desc.bitWidth = s.bitWidth;
+            desc.dict = s.dict;
+            desc.unit = s.unit;
+            desc.scale = s.scale;
+            desc.offset = s.offset;
+            desc.format = s.format;
+            registry.defineSignal(registry.ensureGroup(registry.ensureDevice(device(d).name, device(d).origin),
+                                                       s.path.mid(prefix.size(), groupLength)),
+                                  s.name, desc);
+        }
+
+        const CsvExportResult result = um::exportCsv(registry, o, &file, [&partProgress](const qint64 done, const qint64 all) {
+            return partProgress(all > 0 ? 500 + done * 500 / all : 1000);
+        });
+
+        total.rows += result.rows;
+
+        if (!result.ok) {
+            file.cancelWriting();
+            total.cancelled = result.cancelled;
+            total.error = result.error;
+            return total;
+        }
+
+        a = b;
+        firstChunk = false;
+    }
+
+    if (progress && !progress(length, length)) {
+        file.cancelWriting();
+        total.cancelled = true;
+        return total;
+    }
+
+    if (!file.commit()) {
+        total.error = QStringLiteral("Не удалось записать %1: %2").arg(path, file.errorString());
+        return total;
+    }
+
+    total.ok = true;
+
+    return total;
 }
 
 /* ---------------------------------------------------------------- фоновая загрузка */

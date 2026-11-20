@@ -8,12 +8,15 @@
  * такого потока блоками UMREC2 и индекс файла (.umidx: построение, размер,
  * проверка контрольной точки), чтение по участкам (ArchiveReader: открытие по
  * индексу, сводка за весь период, участки по минуте, 10 минут и часу в середине,
- * переходы Player). Захват на несколько часов делает имитатор:
+ * переходы Player), большой архив на графике (ArchiveView: открытие по индексу,
+ * отрисовка по сводке, загрузка подробного участка при приближении и его
+ * отрисовка). Захват на несколько часов делает имитатор:
  *
  *   udiag_sim --file big.umrec --hours 4
  *   capture_bench big.umrec
  */
 
+#include "unimon/app/archiveview.h"
 #include "unimon/engine/engine.h"
 #include "unimon/engine/player.h"
 #include "unimon/app/waveformview.h"
@@ -23,6 +26,7 @@
 
 #include <QApplication>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFileInfo>
 #include <QIODevice>
 #include <QTemporaryDir>
@@ -443,6 +447,83 @@ void paintTimes(um::WaveformView &view, const um::TimeUs start, const um::TimeUs
     std::fflush(stdout);
 }
 
+/*
+ * Большой архив на графике, как в окне unimon: открытие по участкам (индексы уже
+ * есть), отрисовка всего периода и часа по сводке, приближение до минуты и до
+ * 10 минут в разных местах - время до готового участка (он грузится в фоне) и
+ * отрисовка в нём.
+ */
+void archiveViewCost(const QString &path, const int wanted)
+{
+    um::Engine engine;
+    QElapsedTimer timer;
+    QString error;
+
+    timer.start();
+
+    if (!engine.openArchive(QStringList{path}, um::ArchiveOptions(), um::IndexProgress(), &error)) {
+        std::printf("archive view: cannot open by parts: %s\n", qPrintable(error));
+        return;
+    }
+
+    const double openMs = static_cast<double>(timer.nsecsElapsed()) / 1e6;
+    um::ArchiveView archive;
+    um::WaveformView view(engine.registry());
+    um::Registry *registry = engine.registry();
+    QStringList paths;
+
+    archive.setReader(engine.archive());
+    view.setArchive(&archive);
+
+    for (int i = 0; i < registry->signalCount() && paths.size() < wanted; i++) {
+        paths.append(registry->signal(i).path);
+    }
+
+    view.addSignals(paths);
+    view.setFollow(false);
+    view.resize(1600, 900);
+
+    const um::TimeUs end = registry->now();
+
+    std::printf("archive view (by parts, %d traces): open %.1f ms, summary bucket in memory %lld s\n",
+                static_cast<int>(paths.size()), openMs, static_cast<long long>(engine.archive()->overviewBucketUs() / 1000000));
+    paintTimes(view, 0, end, "whole, summary");
+    paintTimes(view, end / 2, qMin<um::TimeUs>(end / 2, 3600000000LL), "1 hour, summary");
+
+    /* Время до готового участка: кадр просит участок, дальше - цикл событий, пока он грузится. */
+    const auto loadTimes = [&](const um::TimeUs span, const char *what) {
+        QVector<double> ms;
+
+        for (int k = 1; k <= 5; k++) {
+            QElapsedTimer t;
+            QEventLoop loop;
+
+            view.setView(end * k / 6, span);
+            t.start();
+            view.grab();
+
+            if (archive.isLoading()) {
+                QObject::connect(&archive, &um::ArchiveView::loadingChanged, &loop, &QEventLoop::quit);
+                loop.exec();
+            }
+
+            ms.append(static_cast<double>(t.nsecsElapsed()) / 1e6);
+        }
+
+        std::sort(ms.begin(), ms.end());
+        std::printf("  %-22s median %7.1f ms   worst %7.1f ms\n", what, ms[ms.size() / 2], ms.last());
+        std::fflush(stdout);
+    };
+
+    loadTimes(60000000, "zoom 1 min: load");
+    paintTimes(view, view.viewStart(), 60000000, "1 minute, detail");
+    loadTimes(600000000, "zoom 10 min: load");
+    paintTimes(view, view.viewStart(), 600000000, "10 minutes, detail");
+    std::printf("  window %.0f s, memory %.0f MB\n",
+                archive.window() ? static_cast<double>(archive.window()->toUs() - archive.window()->fromUs()) / 1e6 : 0.0,
+                privateMb());
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -548,6 +629,7 @@ int main(int argc, char *argv[])
     writeCost(path);
     indexCost(path, registry);
     readerCost(path, registry);
+    archiveViewCost(path, wanted);
 
     return 0;
 }

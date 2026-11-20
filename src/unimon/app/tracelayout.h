@@ -67,6 +67,17 @@ public:
         qint64 value1 = 0;
         qint64 value2 = 0;
         int changes = 0;
+
+        /*
+         * Измерение у большого архива: значения текстом (из участка или сводки), число
+         * смен по сводке - примерное; ключ кэша - ещё и участок и разрешение сводки.
+         */
+        bool measureText = false;
+        QString text1;
+        QString text2;
+        bool approx = false;
+        quint64 measureWindow = 0;
+        TimeUs measureResolution = 0;
     };
 
     /* Строка списка: луч (trace >= 0) или заголовок (group >= 0, номер в headerNames()). top - от начала списка. */

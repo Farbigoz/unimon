@@ -67,6 +67,10 @@ const QVector<AxisSpan> &WaveformView::spansFor(const int device, const TimeUs n
 
 TimeUs WaveformView::snapToEdge(const TimeUs t) const
 {
+    if (archiveActive()) {
+        return archiveSnap(t);
+    }
+
     const auto reach = static_cast<TimeUs>(static_cast<double>(m_axis.span()) * kSnapPx / plotRect().width());
     TimeUs best = t;
     TimeUs bestDistance = std::numeric_limits<TimeUs>::max();
@@ -121,6 +125,10 @@ QString WaveformView::traceValueText(const int row)
         return QStringLiteral("ожидается");
     }
 
+    if (archiveActive()) {
+        return archiveValueLabel(trace);
+    }
+
     const SignalInfo &s = m_registry->signal(trace.signal);
     const int deviceId = m_registry->group(s.group).device;
     const TraceReader reader(s.series, m_registry->device(deviceId).clock, m_mode);
@@ -138,6 +146,13 @@ QString WaveformView::hoverValueText()
 
     if (row < 0 || m_layout.trace(row).signal < 0) {
         return QString();
+    }
+
+    if (archiveActive()) {
+        const QString text = archiveValueText(m_layout.trace(row), m_hoverTime, false);
+
+        return text.isEmpty() ? QString()
+                              : QStringLiteral("%1: %2").arg(m_layout.trace(row).path.section(QLatin1Char('/'), -1), text);
     }
 
     const SignalInfo &s = m_registry->signal(m_layout.trace(row).signal);
@@ -159,6 +174,10 @@ bool WaveformView::measure(Trace &trace)
         return false;
     }
 
+    if (archiveActive()) {
+        return archiveMeasure(trace);
+    }
+
     const SignalInfo &s = m_registry->signal(trace.signal);
     const int deviceId = m_registry->group(s.group).device;
     const QVector<AxisSpan> &spans = spansFor(deviceId, m_registry->now());
@@ -170,7 +189,7 @@ bool WaveformView::measure(Trace &trace)
      */
     if (trace.measureValid && trace.measureFrom == m_cursor[0] && trace.measureTo == m_cursor[1]
         && trace.measureRevision == m_registry->revision() && trace.measureSpanEnd == spanEnd
-        && trace.measureMode == m_mode && trace.measureSignal == trace.signal) {
+        && trace.measureMode == m_mode && trace.measureSignal == trace.signal && !trace.measureText) {
         return true;
     }
 
@@ -190,6 +209,8 @@ bool WaveformView::measure(Trace &trace)
     const int afterTo = reader.lowerBound(to + 1);
 
     trace.changes = qMax(0, afterTo - afterFrom);
+    trace.measureText = false;
+    trace.approx = false;
     trace.measureFrom = m_cursor[0];
     trace.measureTo = m_cursor[1];
     trace.measureRevision = m_registry->revision();
@@ -206,6 +227,12 @@ QString WaveformView::measureLine1(const Trace &trace) const
     const SignalInfo &s = m_registry->signal(trace.signal);
     const QString dash = QStringLiteral("—");
 
+    /* У архива значения уже текстом: из участка или сводки (там это может быть размах). */
+    if (trace.measureText) {
+        return QStringLiteral("%1 → %2").arg(trace.text1.isEmpty() ? dash : trace.text1,
+                                            trace.text2.isEmpty() ? dash : trace.text2);
+    }
+
     return QStringLiteral("%1 → %2").arg(trace.known1 ? shortValue(s, trace.value1) : dash,
                                         trace.known2 ? shortValue(s, trace.value2) : dash);
 }
@@ -213,7 +240,7 @@ QString WaveformView::measureLine1(const Trace &trace) const
 QString WaveformView::measureLine2(const Trace &trace) const
 {
     const SignalInfo &s = m_registry->signal(trace.signal);
-    const QString changes = changesText(trace.changes);
+    const QString changes = (trace.approx ? QStringLiteral("≈") : QString()) + changesText(trace.changes);
 
     if (!hasDifference(s) || !trace.known1 || !trace.known2) {
         return changes;
@@ -275,9 +302,26 @@ bool WaveformView::stepToChange(const bool forward, const int cursorIndex)
         return false;
     }
 
+    const TimeUs from = m_cursorSet[index] ? m_cursor[index] : m_axis.middle();
+
+    /* Архив: смена ищется по всему архиву - в участке, дальше по сводке и небольшим участкам. */
+    if (archiveActive()) {
+        TimeUs found = 0;
+
+        if (!m_archive->findChange(trace.path, from, forward, m_mode, &found)) {
+            setHint(forward ? QStringLiteral("Правее смен значения нет") : QStringLiteral("Левее смен значения нет"));
+            return false;
+        }
+
+        m_hint.clear();
+        placeCursorAt(index, found);
+        reveal(found);
+
+        return true;
+    }
+
     const SignalInfo &s = m_registry->signal(trace.signal);
     const TraceReader reader(s.series, m_registry->device(m_registry->group(s.group).device).clock, m_mode);
-    const TimeUs from = m_cursorSet[index] ? m_cursor[index] : m_axis.middle();
 
     /* Смена - сохранённый отсчёт: строго правее - первый позже from, строго левее - последний раньше. */
     const int i = forward ? reader.lowerBound(from + 1) : reader.lowerBound(from) - 1;
@@ -312,7 +356,17 @@ bool WaveformView::findValue(const int row, const ValueQuery &query, const bool 
     const bool inclusive = !m_cursorSet[0] && forward;
     TimeUs found = 0;
 
-    if (!findValueStart(reader, s, query, from, forward, inclusive, found)) {
+    /* Архив: только в подробном участке; подсказку о том, что участка нет, ставит сам поиск. */
+    if (archiveActive() && !archiveFindValue(trace, query, from, forward, inclusive, &found)) {
+        if (m_hint.isEmpty()) {
+            setHint(QStringLiteral("%1: в загруженном участке %2 такого значения нет")
+                        .arg(m_layout.displayName(trace), forward ? QStringLiteral("правее") : QStringLiteral("левее")));
+        }
+
+        return false;
+    }
+
+    if (!archiveActive() && !findValueStart(reader, s, query, from, forward, inclusive, found)) {
         setHint(QStringLiteral("%1: %2 такого значения нет")
                     .arg(m_layout.displayName(trace), forward ? QStringLiteral("правее") : QStringLiteral("левее")));
         return false;

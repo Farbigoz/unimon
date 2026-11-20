@@ -20,9 +20,6 @@ constexpr TimeUs kExtendLimitUs = 300000000;
 /* history и поиск смен по участкам: разбор кусками по 10 мин. */
 constexpr TimeUs kChunkUs = 600000000;
 
-/* Запас участка для экспорта: ось экспорта может быть временем устройств, а участок - по времени ПК. */
-constexpr TimeUs kExportMarginUs = 60000000;
-
 void appendNote(QString &note, const QString &text)
 {
     if (!text.isEmpty()) {
@@ -780,25 +777,9 @@ bool Player::exportCsv(const QString &path, const CsvExportOptions &options, QSt
         return false;
     }
 
-    std::unique_ptr<ArchiveWindow> w;
-
-    if (m_reader) {
-        const TimeUs from = options.hasFrom() ? options.from - kExportMarginUs : -kExportMarginUs;
-        const TimeUs to = options.hasTo() ? qMin(options.to, m_duration) + kExportMarginUs : m_duration + kExportMarginUs;
-        QString text;
-
-        w = m_reader->loadWindow(from, qMax(from, to), &text);
-
-        if (!w) {
-            if (error) {
-                *error = text;
-            }
-
-            return false;
-        }
-    }
-
-    const CsvExportResult result = exportCsvFile(w ? w->registry() : m_registry, options, path, progress);
+    /* По участкам - кусками: в памяти один кусок, а не весь архив. */
+    const CsvExportResult result =
+        m_reader ? m_reader->exportCsv(options, path, progress) : exportCsvFile(m_registry, options, path, progress);
 
     if (!result.ok && error) {
         *error = result.cancelled ? QStringLiteral("экспорт отменён") : result.error;
