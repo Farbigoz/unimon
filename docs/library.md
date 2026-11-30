@@ -450,6 +450,39 @@ if (!player->exportCsv("D:/report/run.csv", options, &error))
 
 Без `Player` — та же функция ядра для любого реестра: `um::exportCsvFile(registry, options, path, progress)` или `um::exportCsv(...)` в свой `QIODevice` (`unimon/core/csvexport.h`).
 
+## Окно графиков и свои сигналы
+
+С `-DUNIMON_BUILD_WIDGETS=ON` к `unimon::engine` добавляется `unimon::widgets` — окно графиков `um::WaveformView` (`unimon/app/waveformview.h`) со шкалой, курсорами, измерениями и метками. Остальных окон unimon и сервера MCP в нём нет.
+
+```cmake
+set(UNIMON_BUILD_WIDGETS ON CACHE BOOL "" FORCE)
+add_subdirectory(third_party/unimon)
+target_link_libraries(myapp PRIVATE unimon::widgets)
+```
+
+Окно показывает любой `um::Registry`. Сигналы, которые программа считает сама (например, результат моделирования), пишутся в реестр без протокола udiag — через `um::HostFeed` (`unimon/core/hostfeed.h`):
+
+```cpp
+um::Registry registry;
+um::HostFeed feed(&registry);            // удалять раньше реестра
+um::SignalDesc d;
+d.kind = um::ValueKind::Float;
+d.bitWidth = 64;
+d.unit = QStringLiteral("А");
+const int current = feed.defineSignal("Станция", "Р1", "ток обмотки", d);
+
+feed.setNumber(current, t, 0.0167);      // значение с момента t, мкс
+feed.advance(t, running);                // время дошло до t: устройства живы, часы реестра на t
+
+um::WaveformView view(&registry);
+view.addSignals({QStringLiteral("Станция/Р1/ток обмотки")});
+```
+
+- Время отсчётов — мкс на оси; время устройства у них то же, что на оси, оба режима оси показывают одно и то же.
+- `advance()` зовут при каждом продвижении времени, не реже кадра: это «пакет» для часов устройства. Устройство, у которого `advance()` не было дольше 3 с (по оси), считается замолчавшим — как настоящее.
+- Часы реестра ведёт программа: `Registry::setHostClock(t, running)` (его зовёт `advance()`). `running` — идёт ли время: идущее окно едет за ним, стоящее перерисовывается только при новых данных. Модельное время может идти быстрее или медленнее настоящего, стоять и шагать. `startClock()` и `reset()` возвращают часы ПК.
+- Время только растёт. Новый прогон с нуля — `Registry::reset()`, после него сигналы заводят заново (окно находит лучи по путям само).
+
 ## Архив и unimon
 
 - Файл архива — обычный захват unimon (`UMREC2`). Открыть: «Файл → Открыть захват» в unimon или `unimon_mcp файл.umrec` для агента. Описание формата — `src/unimon/io/recorder.h`. Старые файлы `UMREC1` открываются как раньше; перевести их в `UMREC2` (втрое меньше) — `umrec_convert old.umrec new.umrec`.
@@ -459,7 +492,7 @@ if (!player->exportCsv("D:/report/run.csv", options, &error))
 
 ## Ограничения
 
-- Протокол — только `udiag` (см. [`proto`](../proto/README.md)).
+- Протокол — только `udiag` (см. [`proto`](../proto/README.md)); свои сигналы хоста — через `HostFeed`, в архив они не пишутся.
 - Строковые сигналы: у каждого сигнала до 100 000 разных строк; сверх этого новые строки не различаются. При круглосуточной работе это касается полей, в которых строка каждый раз новая (например, со счётчиком внутри).
 - Связь `Silent` означает только то, что данных нет дольше таймаута. Причину (кабель, питание, перезапуск) хост определяет сам, например по `deviceRestarted` после восстановления связи.
 - `Monitor` и `Player` — объекты потока хоста: методы зовутся из него (кроме `Monitor::feed`, которую можно звать из любого потока).
@@ -478,3 +511,5 @@ if (!player->exportCsv("D:/report/run.csv", options, &error))
 | `unimon/core/marks.h` | `Mark`, `MarkAuthor` — для `Player::marks()` |
 | `unimon/core/registry.h` | `ValueKind` |
 | `unimon/core/csvexport.h` | `CsvExportOptions`, `CsvForm`, `CsvTime`, `exportCsv`, `exportCsvFile` — подключается вместе с `player.h` |
+| `unimon/core/hostfeed.h` | `HostFeed` — свои сигналы в реестр без udiag |
+| `unimon/app/waveformview.h` | `WaveformView` — окно графиков (`unimon::widgets`) |

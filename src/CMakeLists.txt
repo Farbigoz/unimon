@@ -37,6 +37,8 @@ add_library(unimon_core STATIC
     unimon/core/marks.h
     unimon/core/csvexport.cpp
     unimon/core/csvexport.h
+    unimon/core/hostfeed.cpp
+    unimon/core/hostfeed.h
 )
 target_link_libraries(unimon_core PUBLIC ${UNIMON_QT}::Core unimon_proto)
 set_target_properties(unimon_core PROPERTIES AUTOMOC ON)
@@ -107,14 +109,44 @@ if(UNIMON_BUILD_UI OR UNIMON_BUILD_TOOLS)
     unimon_setup_target(unimon_agent)
 endif()
 
+if(NOT UNIMON_BUILD_UI AND NOT UNIMON_BUILD_WIDGETS)
+    return()
+endif()
+
+# widgets: окно графиков (WaveformView) со всем, что ему нужно. Его подключает и
+# программа-хост (UNIMON_BUILD_WIDGETS) - без остальных окон unimon и сервера MCP.
+add_library(unimon_widgets STATIC
+    unimon/app/archiveview.cpp
+    unimon/app/archiveview.h
+    unimon/app/timeaxis.cpp
+    unimon/app/timeaxis.h
+    unimon/app/traceconfig.h
+    unimon/app/tracelayout.cpp
+    unimon/app/tracelayout.h
+    unimon/app/uiscale.cpp
+    unimon/app/uiscale.h
+    unimon/app/valuequery.cpp
+    unimon/app/valuequery.h
+    unimon/app/waveformview.cpp
+    unimon/app/waveformview.h
+    unimon/app/waveformview_p.h
+    unimon/app/waveformarchive.cpp
+    unimon/app/waveforminput.cpp
+    unimon/app/waveformmeasure.cpp
+    unimon/app/waveformmenus.cpp
+    unimon/app/waveformpaint.cpp
+)
+target_link_libraries(unimon_widgets PUBLIC ${UNIMON_QT}::Widgets unimon_engine)
+set_target_properties(unimon_widgets PROPERTIES AUTOMOC ON)
+unimon_setup_target(unimon_widgets)
+add_library(unimon::widgets ALIAS unimon_widgets)
+
 if(NOT UNIMON_BUILD_UI)
     return()
 endif()
 
 # ui: окна приложения. Отдельной библиотекой, чтобы их можно было поднять в тестах.
 add_library(unimon_ui STATIC
-    unimon/app/archiveview.cpp
-    unimon/app/archiveview.h
     unimon/app/exportdialog.cpp
     unimon/app/exportdialog.h
     unimon/app/icons.cpp
@@ -127,33 +159,16 @@ add_library(unimon_ui STATIC
     unimon/app/recordingdialog.cpp
     unimon/app/recordingdialog.h
     unimon/app/plottab.h
-    unimon/app/timeaxis.cpp
-    unimon/app/timeaxis.h
-    unimon/app/tracelayout.cpp
-    unimon/app/tracelayout.h
-    unimon/app/waveformview.cpp
-    unimon/app/waveformview.h
-    unimon/app/waveformview_p.h
-    unimon/app/waveformarchive.cpp
-    unimon/app/waveforminput.cpp
-    unimon/app/waveformmeasure.cpp
-    unimon/app/waveformmenus.cpp
-    unimon/app/waveformpaint.cpp
     unimon/app/signaltreemodel.cpp
     unimon/app/signaltreemodel.h
     unimon/app/theme.cpp
     unimon/app/theme.h
     unimon/app/sourcespanel.cpp
     unimon/app/sourcespanel.h
-    unimon/app/traceconfig.h
-    unimon/app/uiscale.cpp
-    unimon/app/uiscale.h
-    unimon/app/valuequery.cpp
-    unimon/app/valuequery.h
     unimon/app/workspace.cpp
     unimon/app/workspace.h
 )
-target_link_libraries(unimon_ui PUBLIC ${UNIMON_QT}::Widgets unimon_engine unimon_agent)
+target_link_libraries(unimon_ui PUBLIC unimon_widgets unimon_agent)
 set_target_properties(unimon_ui PROPERTIES AUTOMOC ON)
 unimon_setup_target(unimon_ui)
 

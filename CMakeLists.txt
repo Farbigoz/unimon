@@ -14,6 +14,8 @@ option(UNIMON_BUILD_APP "Собирать приложение unimon" ${UNIMON_
 option(UNIMON_BUILD_TESTS "Собирать тесты" ${UNIMON_TOP_LEVEL})
 option(UNIMON_BUILD_TOOLS "Собирать вспомогательные утилиты (имитатор, сервер MCP)" ${UNIMON_TOP_LEVEL})
 option(UNIMON_DEPLOY_QT "Windows: копировать библиотеки Qt рядом с приложением" ${UNIMON_TOP_LEVEL})
+# Программе-хосту - ещё и окно графиков unimon::widgets (WaveformView) поверх unimon::engine.
+option(UNIMON_BUILD_WIDGETS "Собирать для хоста окно графиков unimon::widgets" OFF)
 
 # Окна нужны приложению, тестам (они поднимают окна) и замеру отрисовки.
 if(UNIMON_BUILD_APP OR UNIMON_BUILD_TESTS OR UNIMON_BUILD_TOOLS)
@@ -31,7 +33,7 @@ if(UNIMON_TOP_LEVEL)
 endif()
 
 set(_unimon_qt_components Core Network SerialPort)
-if(UNIMON_BUILD_UI)
+if(UNIMON_BUILD_UI OR UNIMON_BUILD_WIDGETS)
     list(APPEND _unimon_qt_components Gui Widgets)
 endif()
 

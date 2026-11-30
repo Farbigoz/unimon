@@ -217,6 +217,7 @@ void Registry::reset()
     m_deviceByName.clear();
 
     m_clockRunning = false;
+    m_hostClock = false;
     m_clockOrigin = 0;
     m_clockNow = 0;
     m_originWallMs = 0;
@@ -354,6 +355,7 @@ void Registry::restoreState(const State &state)
     }
 
     m_clockRunning = false;
+    m_hostClock = false;
     m_clockOrigin = 0;
     m_clockNow = 0;
     m_originWallMs = 0;
@@ -372,7 +374,20 @@ void Registry::setOriginWallMs(const qint64 ms)
 void Registry::startClock(const TimeUs originMono)
 {
     m_clockRunning = true;
+    m_hostClock = false;
     m_clockOrigin = originMono;
+    m_revision++;
+}
+
+void Registry::setHostClock(const TimeUs now, const bool running)
+{
+    if (m_hostClock && now == m_clockNow && running == m_clockRunning) {
+        return;
+    }
+
+    m_hostClock = true;
+    m_clockRunning = running;
+    m_clockNow = now;
     m_revision++;
 }
 

@@ -220,6 +220,8 @@ build\bin\unimon_mcp.exe D:\arch --port 8765
 
 Описание API — [`docs/library.md`](docs/library.md), пример программы — [`examples/host`](examples/host).
 
+Окно графиков тоже можно взять к себе: с `-DUNIMON_BUILD_WIDGETS=ON` собирается `unimon::widgets` — `WaveformView` со всем, что ему нужно, без остальных окон и сервера MCP. Свои сигналы программа пишет в реестр напрямую, без udiag, через `um::HostFeed` (`unimon/core/hostfeed.h`): заводит «устройство/группу/сигнал» и ставит значения на ось времени. Часы реестра может вести сама программа — `Registry::setHostClock(t, running)`: так график идёт за модельным временем, которое быстрее или медленнее настоящего и встаёт на паузу. Так unimon подключён в relaylab (временная диаграмма моделирования релейных схем).
+
 ## Сборка
 
 Нужны CMake 3.16+, Qt 5.12+ или Qt 6 (Core, Gui, Widgets, Network, SerialPort, Test) и компилятор с C++17.

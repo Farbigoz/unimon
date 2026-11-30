@@ -245,10 +245,21 @@ public:
     /* Останавливает часы на времени now (от начала захвата). */
     void stopClock(TimeUs now);
 
+    /*
+     * Часы ведёт программа-хост, а не часы ПК: например, модельное время, которое
+     * идёт быстрее или медленнее настоящего и встаёт на паузу. now() отдаёт
+     * последнее заданное здесь время; running - идёт ли оно (экраны следят за
+     * ним, как за идущим захватом). Хост зовёт это при каждом продвижении
+     * времени, не реже кадра экрана. startClock() и reset() возвращают часы ПК,
+     * stopClock() останавливает часы хоста на заданном времени.
+     */
+    void setHostClock(TimeUs now, bool running);
+    bool hostClock() const { return m_hostClock; }
+
     bool clockRunning() const { return m_clockRunning; }
 
     /* Текущий момент на оси времени, мкс от начала захвата. */
-    TimeUs now() const { return m_clockRunning ? monoNowUs() - m_clockOrigin : m_clockNow; }
+    TimeUs now() const { return (m_clockRunning && !m_hostClock) ? monoNowUs() - m_clockOrigin : m_clockNow; }
 
     /*
      * Когда начат захват по календарным часам ПК, мс от 1970 (UTC); 0 - неизвестно.
@@ -302,6 +313,7 @@ private:
     quint64 m_historyTrimmed = 0;
 
     bool m_clockRunning = false;
+    bool m_hostClock = false;
     TimeUs m_clockOrigin = 0;
     TimeUs m_clockNow = 0;
     qint64 m_originWallMs = 0;
