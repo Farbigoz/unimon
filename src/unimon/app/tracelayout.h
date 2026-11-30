@@ -37,7 +37,11 @@ class Registry;
 class TraceLayout
 {
 public:
-    /* Высота строки луча (у кривой - выше) и строки-заголовка: она ниже строки луча, чтобы группы не съедали место. */
+    /*
+     * Высота строки луча (у кривой - выше) и строки-заголовка: она ниже строки луча, чтобы
+     * группы не съедали место. Это высоты по умолчанию; окно задаёт свои (setRowHeights)
+     * под масштаб экрана и высоту лучей.
+     */
     static constexpr int kRowHeight = 28;
     static constexpr int kAnalogRowHeight = 72;
     static constexpr int kHeaderHeight = 20;
@@ -126,6 +130,10 @@ public:
     /* Вид, которым луч рисуется: Auto раскрывается по виду сигнала, строки - всегда состояния. */
     TraceStyle effectiveStyle(const Trace &trace) const;
     int rowHeight(const Trace &trace) const;
+
+    /* Высоты строк: луча, луча-кривой и заголовка группы, в пикселях; меньше 1 не бывает. */
+    void setRowHeights(int row, int analogRow, int header);
+    int headerHeight() const { return m_headerHeight; }
 
     /* Сигнал с путём path появился под номером signal: ждавший его луч оживает. false - такого луча нет. */
     bool resolve(const QString &path, int signal);
@@ -279,6 +287,9 @@ private:
     mutable QVector<int> m_itemOfTrace; // номер строки луча в m_items или -1
     mutable QStringList m_groupNames;   // имена заголовков по порядку
     mutable bool m_itemsDirty = true;
+    int m_rowHeight = kRowHeight;
+    int m_analogRowHeight = kAnalogRowHeight;
+    int m_headerHeight = kHeaderHeight;
     mutable bool m_shortNames = false;
 };
 

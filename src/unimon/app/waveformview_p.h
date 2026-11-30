@@ -7,6 +7,7 @@
  */
 
 #include "unimon/app/archiveview.h"
+#include "unimon/app/uiscale.h"
 #include "unimon/app/waveformview.h"
 
 #include <QColor>
@@ -17,14 +18,20 @@ namespace um {
 
 namespace waveform {
 
-constexpr int kRuler = 28;
-constexpr int kMinNameWidth = 120; // уже колонку имён не сделать
-constexpr int kMinPlotWidth = 150; // столько остаётся графику при самой широкой колонке
-constexpr int kBorderGrip = 3;     // на столько пикселей от границы колонки её можно взять мышью
-constexpr int kDefaultNameWidth = 280;
-constexpr int kRowHeight = TraceLayout::kRowHeight;
-constexpr int kSnapPx = 6;
-constexpr int kGrabPx = 5;
+/*
+ * Размеры в пикселях заданы для 96 dpi и умножаются на масштаб экрана (uiPx): на
+ * экране 175% строки, шкала и пороги мыши растут вместе со шрифтом.
+ */
+inline int kRuler() { return uiPx(28); }
+inline int kMinNameWidth() { return uiPx(120); } // уже колонку имён не сделать
+inline int kMinPlotWidth() { return uiPx(150); } // столько остаётся графику при самой широкой колонке
+inline int kBorderGrip() { return uiPx(3); }     // на столько пикселей от границы колонки её можно взять мышью
+constexpr int kDefaultNameWidth = 280;           // при 96 dpi, как и ширина колонки в настройках
+inline int kLabelHeight() { return uiPx(TraceLayout::kRowHeight); } // полоса имени и значения вверху строки луча
+/* Толщина линий лучей: на плотном экране линия в пиксель еле видна. */
+inline int kTraceWidth() { return qMax(1, static_cast<int>(uiScale() + 0.5)); }
+inline int kSnapPx() { return uiPx(6); }
+inline int kGrabPx() { return uiPx(5); }
 
 /* Единиц у полосы прокрутки по времени: время в мкс в int не помещается, переводим через масштаб. */
 constexpr int kScrollUnits = 1000000000;
@@ -40,16 +47,16 @@ constexpr int kFrameMs = 16;
 constexpr int kIdleFrameDivider = 3;
 
 /* Перестановка лучей: с какого сдвига по вертикали луч считается взятым, и автопрокрутка у краёв. */
-constexpr int kRowDragPx = 4;
+inline int kRowDragPx() { return uiPx(4); }
 constexpr int kAutoScrollMs = 30;
-constexpr int kAutoScrollZone = 20;
+inline int kAutoScrollZone() { return uiPx(20); }
 
 /* Выделение участка уже стольких пикселей - скорее дрогнувшая рука, чем выбор масштаба. */
-constexpr int kMinSelectPx = 5;
+inline int kMinSelectPx() { return uiPx(5); }
 
 /* Флажок закладки на шкале: верхняя половина шкалы, подпись не шире этого. */
-constexpr int kFlagHeight = 13;
-constexpr int kFlagMaxWidth = 160;
+inline int kFlagHeight() { return uiPx(13); }
+inline int kFlagMaxWidth() { return uiPx(160); }
 
 /* Сколько устройство может молчать, оставаясь "живым": столько же, сколько в DeviceClock до нового сегмента. */
 constexpr TimeUs kHoldUs = 3000000;

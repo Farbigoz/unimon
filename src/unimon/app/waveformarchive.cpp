@@ -317,7 +317,7 @@ TimeUs WaveformView::archiveSnap(const TimeUs t) const
     }
 
     const Registry &registry = w->registry();
-    const auto reach = static_cast<TimeUs>(static_cast<double>(m_axis.span()) * kSnapPx / plotRect().width());
+    const auto reach = static_cast<TimeUs>(static_cast<double>(m_axis.span()) * kSnapPx() / plotRect().width());
     TimeUs best = t;
     TimeUs bestDistance = std::numeric_limits<TimeUs>::max();
 

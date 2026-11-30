@@ -71,7 +71,7 @@ TimeUs WaveformView::snapToEdge(const TimeUs t) const
         return archiveSnap(t);
     }
 
-    const auto reach = static_cast<TimeUs>(static_cast<double>(m_axis.span()) * kSnapPx / plotRect().width());
+    const auto reach = static_cast<TimeUs>(static_cast<double>(m_axis.span()) * kSnapPx() / plotRect().width());
     TimeUs best = t;
     TimeUs bestDistance = std::numeric_limits<TimeUs>::max();
 
@@ -138,7 +138,7 @@ QString WaveformView::traceValueText(const int row)
 
 QString WaveformView::hoverValueText()
 {
-    if (!m_hover || m_dragging || m_selecting || m_dragCursor >= 0 || m_rowDrag >= 0 || m_hoverY < kRuler) {
+    if (!m_hover || m_dragging || m_selecting || m_dragCursor >= 0 || m_rowDrag >= 0 || m_hoverY < kRuler()) {
         return QString();
     }
 

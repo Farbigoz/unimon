@@ -146,6 +146,8 @@ add_library(unimon_ui STATIC
     unimon/app/sourcespanel.cpp
     unimon/app/sourcespanel.h
     unimon/app/traceconfig.h
+    unimon/app/uiscale.cpp
+    unimon/app/uiscale.h
     unimon/app/valuequery.cpp
     unimon/app/valuequery.h
     unimon/app/workspace.cpp

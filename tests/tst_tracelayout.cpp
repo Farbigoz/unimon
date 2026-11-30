@@ -417,6 +417,17 @@ private slots:
         QVERIFY(!layout.setStyle(5, TraceStyle::Bit));
         QCOMPARE(layout.rowHeight(layout.trace(0)), TraceLayout::kAnalogRowHeight);
         QCOMPARE(layout.contentTop(1), TraceLayout::kAnalogRowHeight);
+
+        /* Свои высоты строк (масштаб экрана, высота лучей): раскладка пересчитывается. */
+        layout.setRowHeights(40, 100, 30);
+        QCOMPARE(layout.rowHeight(layout.trace(0)), 100);
+        QCOMPARE(layout.rowHeight(layout.trace(1)), 40);
+        QCOMPARE(layout.contentTop(1), 100);
+        QCOMPARE(layout.headerHeight(), 30);
+
+        layout.setRowHeights(0, -5, 0);
+        QCOMPARE(layout.rowHeight(layout.trace(1)), 1);
+        QCOMPARE(layout.headerHeight(), 1);
     }
 };
 

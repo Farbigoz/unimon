@@ -21,7 +21,8 @@
  *         "timeMode": "device",           // "device" | "pc"
  *         "axis": "elapsed",              // "elapsed" - от начала захвата | "wall" - реальное время
  *         "spanUs": 10000000,             // ширина окна по времени, мкс
- *         "nameWidth": 280,               // ширина колонки имён, пиксели; необязательно
+ *         "nameWidth": 280,               // ширина колонки имён, пиксели при 96 dpi; необязательно
+ *         "rowZoom": 1.5,                 // высота лучей, раз от обычной (1..8); необязательно
  *         "groups": [                     // свои группы лучей, необязательно
  *           { "name": "Канал К", "collapsed": false }
  *         ],
@@ -60,7 +61,8 @@ struct PlotConfig {
     TimeUs spanUs = 10000000;
     QVector<TraceConfig> traces;
     QVector<GroupConfig> groups; // свои группы лучей, в порядке показа
-    int nameWidth = 280;         // ширина колонки имён лучей, пиксели
+    int nameWidth = 280;         // ширина колонки имён лучей, пиксели при 96 dpi
+    double rowZoom = 1.0;        // высота лучей: во сколько раз выше обычной
 };
 
 bool operator==(const PlotConfig &a, const PlotConfig &b);

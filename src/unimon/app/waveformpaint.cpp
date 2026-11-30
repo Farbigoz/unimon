@@ -247,7 +247,7 @@ void WaveformView::paintEvent(QPaintEvent *)
     const QVector<Flag> flags = markFlags();
 
     p.fillRect(rect(), c.background);
-    p.fillRect(0, kRuler, nameWidth(), height() - kRuler, c.panel);
+    p.fillRect(0, kRuler(), nameWidth(), height() - kRuler(), c.panel);
 
     if (archiveActive()) {
         drawArchiveTint(p, plot);
@@ -262,12 +262,12 @@ void WaveformView::paintEvent(QPaintEvent *)
     }
 
     p.save();
-    p.setClipRect(0, kRuler, width(), plot.height());
+    p.setClipRect(0, kRuler(), width(), plot.height());
 
     for (const RowItem &item : m_layout.rowItems()) {
-        const int top = kRuler - m_scroll->value() + item.top;
+        const int top = kRuler() - m_scroll->value() + item.top;
 
-        if (top + item.height < kRuler || top > height()) {
+        if (top + item.height < kRuler() || top > height()) {
             continue;
         }
 
@@ -288,7 +288,7 @@ void WaveformView::paintEvent(QPaintEvent *)
 
     p.setPen(c.grid);
     p.drawLine(nameWidth() - 1, 0, nameWidth() - 1, height());
-    p.drawLine(0, kRuler - 1, width(), kRuler - 1);
+    p.drawLine(0, kRuler() - 1, width(), kRuler() - 1);
 
     /* Место, куда встанет перетаскиваемый луч: линия между лучами во всю ширину. */
     if (m_rowDragActive && !m_layout.grouped()) {
@@ -300,12 +300,12 @@ void WaveformView::paintEvent(QPaintEvent *)
             p.setBrush(Qt::NoBrush);
             p.drawRect(header.adjusted(1, 1, -(width() - plot.right()), -2));
         } else if (m_dropLineY >= 0) {
-            const int y = qBound(kRuler, m_dropLineY, plot.bottom());
+            const int y = qBound(kRuler(), m_dropLineY, plot.bottom());
 
             p.fillRect(0, y - 1, plot.right() + 1, 3, c.dropLine);
         }
     } else if (m_rowDragActive && m_rowDropIndex >= 0) {
-        const int y = qBound(kRuler, insertionY(m_rowDropIndex), plot.bottom());
+        const int y = qBound(kRuler(), insertionY(m_rowDropIndex), plot.bottom());
 
         p.fillRect(0, y - 1, plot.right() + 1, 3, c.dropLine);
     }
@@ -317,10 +317,10 @@ void WaveformView::paintEvent(QPaintEvent *)
         QColor border = c.selection;
 
         border.setAlpha(200);
-        p.fillRect(QRect(x0, kRuler, x1 - x0 + 1, plot.height()), c.selection);
+        p.fillRect(QRect(x0, kRuler(), x1 - x0 + 1, plot.height()), c.selection);
         p.setPen(border);
-        p.drawLine(x0, kRuler, x0, plot.bottom());
-        p.drawLine(x1, kRuler, x1, plot.bottom());
+        p.drawLine(x0, kRuler(), x0, plot.bottom());
+        p.drawLine(x1, kRuler(), x1, plot.bottom());
     }
 
     /* Начало захвата по часам ПК может появиться само: цена деления реального времени тогда другая. */
@@ -331,7 +331,7 @@ void WaveformView::drawRuler(QPainter &p, const QRect &plot, const QVector<Flag>
 {
     const Colors &c = colors();
 
-    p.fillRect(0, 0, width(), kRuler, c.panel);
+    p.fillRect(0, 0, width(), kRuler(), c.panel);
 
     const LabelClock clock = labelClock();
     const bool wall = clock.active();
@@ -343,12 +343,12 @@ void WaveformView::drawRuler(QPainter &p, const QRect &plot, const QVector<Flag>
 
     if (m_wallClock && !wall) {
         /* Реальное время выбрано, но начала захвата по часам ПК нет: шкала от начала, и это сказано прямо. */
-        p.drawText(QRect(8, 1, nameWidth() - 16, 13), Qt::AlignVCenter | Qt::AlignLeft, title);
+        p.drawText(QRect(uiPx(8), uiPx(1), nameWidth() - uiPx(16), uiPx(13)), Qt::AlignVCenter | Qt::AlignLeft, title);
         p.setPen(c.restart);
-        p.drawText(QRect(8, 14, nameWidth() - 16, 13), Qt::AlignVCenter | Qt::AlignLeft,
+        p.drawText(QRect(uiPx(8), uiPx(14), nameWidth() - uiPx(16), uiPx(13)), Qt::AlignVCenter | Qt::AlignLeft,
                    QStringLiteral("реальное время неизвестно"));
     } else {
-        p.drawText(QRect(8, 0, nameWidth() - 16, kRuler), Qt::AlignVCenter | Qt::AlignLeft, title);
+        p.drawText(QRect(uiPx(8), 0, nameWidth() - uiPx(16), kRuler()), Qt::AlignVCenter | Qt::AlignLeft, title);
     }
 
     const RulerScale scale = rulerScale();
@@ -373,22 +373,22 @@ void WaveformView::drawRuler(QPainter &p, const QRect &plot, const QVector<Flag>
             const QString label = TimeAxis::tickLabel(u, scale.ticks.majorStep, clock);
 
             p.setPen(c.grid);
-            p.drawLine(x, kRuler, x, plot.bottom());
+            p.drawLine(x, kRuler(), x, plot.bottom());
             p.setPen(c.dim);
-            p.drawLine(x, kRuler - 10, x, kRuler - 1);
+            p.drawLine(x, kRuler() - uiPx(10), x, kRuler() - 1);
 
             /* Подпись, на которую лёг флажок закладки, не пишем: две надписи друг на друге не читаются. */
-            const QRect labelRect(x + 4, kRuler - 10 - fm.ascent(), fm.horizontalAdvance(label), fm.height());
+            const QRect labelRect(x + uiPx(4), kRuler() - uiPx(10) - fm.ascent(), fm.horizontalAdvance(label), fm.height());
             const bool covered = std::any_of(flags.cbegin(), flags.cend(),
                                              [&labelRect](const Flag &f) { return f.plate.intersects(labelRect); });
 
             if (!covered) {
                 p.setPen(c.text);
-                p.drawText(x + 4, kRuler - 10, label);
+                p.drawText(x + uiPx(4), kRuler() - uiPx(10), label);
             }
         } else {
             p.setPen(c.dim);
-            p.drawLine(x, kRuler - 4, x, kRuler - 1);
+            p.drawLine(x, kRuler() - uiPx(4), x, kRuler() - 1);
         }
     }
 
@@ -401,7 +401,7 @@ void WaveformView::drawRow(QPainter &p, const int row, const QRect &plot, const 
     const int top = rowTop(row);
     const int h = m_layout.rowHeight(trace);
 
-    if (top + h < kRuler || top > height()) {
+    if (top + h < kRuler() || top > height()) {
         return;
     }
 
@@ -485,8 +485,8 @@ void WaveformView::drawRow(QPainter &p, const int row, const QRect &plot, const 
         valueWidth = qMin(fm.horizontalAdvance(valueText), nameWidth() / 2);
     }
 
-    const QRect nameRect(8, top, nameWidth() - 24 - valueWidth, kRowHeight);
-    const QRect valueRect(nameWidth() - 8 - valueWidth, top, valueWidth, kRowHeight);
+    const QRect nameRect(uiPx(8), top, nameWidth() - uiPx(24) - valueWidth, kLabelHeight());
+    const QRect valueRect(nameWidth() - uiPx(8) - valueWidth, top, valueWidth, kLabelHeight());
     const bool shortName = m_layout.shortNames();
 
     /* Имя меняется редко, а укорачивание - та же раскладка текста: пересчитываем, только если сменилась ширина или вид. */
@@ -515,7 +515,7 @@ void WaveformView::drawRow(QPainter &p, const int row, const QRect &plot, const 
     };
 
     if (measuring) {
-        const int half = kRowHeight / 2;
+        const int half = kLabelHeight() / 2;
 
         p.save();
         p.setFont(small);
@@ -529,7 +529,8 @@ void WaveformView::drawRow(QPainter &p, const int row, const QRect &plot, const 
 
     if (!scaleText.isEmpty()) {
         p.setPen(c.dim);
-        p.drawText(8, top + kRowHeight - 4 + fm.ascent(), fm.elidedText(scaleText, Qt::ElideRight, nameWidth() - 16));
+        p.drawText(uiPx(8), top + kLabelHeight() - uiPx(4) + fm.ascent(),
+                   fm.elidedText(scaleText, Qt::ElideRight, nameWidth() - uiPx(16)));
     }
 
     p.setPen(c.grid);
@@ -539,7 +540,7 @@ void WaveformView::drawRow(QPainter &p, const int row, const QRect &plot, const 
 void WaveformView::drawHeader(QPainter &p, const RowItem &item, const QRect &plot)
 {
     const Colors &c = colors();
-    const int top = kRuler - m_scroll->value() + item.top;
+    const int top = kRuler() - m_scroll->value() + item.top;
     const QString &device = m_layout.headerNames()[item.group];
     const bool collapsed = m_layout.groupCollapsed(device);
     const QFontMetrics fm(p.font());
@@ -596,8 +597,8 @@ void WaveformView::drawHeader(QPainter &p, const RowItem &item, const QRect &plo
 
 void WaveformView::drawBit(QPainter &p, const QRect &r, const QColor &color)
 {
-    const int yHigh = r.top() + 6;
-    const int yLow = r.bottom() - 6;
+    const int yHigh = r.top() + uiPx(6);
+    const int yLow = r.bottom() - uiPx(6);
     QColor fill = color;
     QColor dense = color;
     bool havePrev = false;
@@ -650,14 +651,14 @@ void WaveformView::drawBit(QPainter &p, const QRect &r, const QColor &color)
 
     fillRects(p, highs, fill);
     fillRects(p, plates, dense);
-    p.setPen(color);
+    p.setPen(QPen(color, kTraceWidth()));
     p.drawLines(lines);
 }
 
 void WaveformView::drawState(QPainter &p, const QRect &r, const QColor &color, const SignalInfo &signal)
 {
-    const int y0 = r.top() + 4;
-    const int boxHeight = kRowHeight - 9;
+    const int y0 = r.top() + uiPx(4);
+    const int boxHeight = r.height() - uiPx(9);
     const QFontMetrics fm(p.font());
 
     /* У enum и строк цвет даёт значение, чтобы одно состояние одинаково читалось на всех лучах. */
@@ -750,8 +751,8 @@ void WaveformView::drawAnalog(QPainter &p, const QRect &r, const QColor &color, 
         scaleText = QStringLiteral("%1 … %2").arg(Registry::formatNumber(signal, lo), Registry::formatNumber(signal, hi));
     }
 
-    const int bottom = r.bottom() - 6;
-    const int span = r.height() - 13;
+    const int bottom = r.bottom() - uiPx(6);
+    const int span = r.height() - uiPx(13);
 
     /* Половины - чтобы разность крайних значений у самых больших чисел не ушла в бесконечность. */
     const double halfRange = haveRange ? hi / 2.0 - lo / 2.0 : 0.0;
@@ -840,7 +841,7 @@ void WaveformView::drawAnalog(QPainter &p, const QRect &r, const QColor &color, 
     }
 
     fillRects(p, bars, color);
-    p.setPen(color);
+    p.setPen(QPen(color, kTraceWidth()));
     p.drawLines(lines);
 }
 
@@ -867,8 +868,8 @@ void WaveformView::drawCursors(QPainter &p, const QRect &plot, const QVector<Fla
             const int x = static_cast<int>(std::lround(timeToX(spans[k].start)));
 
             p.setPen(c.restart);
-            p.drawLine(x, 2, x, kRuler - 1);
-            p.drawText(x + 4, 12, QStringLiteral("⟳ %1").arg(m_registry->device(it.key()).name));
+            p.drawLine(x, 2, x, kRuler() - 1);
+            p.drawText(x + uiPx(4), uiPx(12), QStringLiteral("⟳ %1").arg(m_registry->device(it.key()).name));
         }
     }
 
@@ -890,9 +891,9 @@ void WaveformView::drawCursors(QPainter &p, const QRect &plot, const QVector<Fla
             band.setAlpha(26);
 
             if (flag.interval) {
-                p.fillRect(QRect(QPoint(flag.x, kRuler), QPoint(flag.x2, plot.bottom())), band);
+                p.fillRect(QRect(QPoint(flag.x, kRuler()), QPoint(flag.x2, plot.bottom())), band);
                 p.setPen(QPen(base, 2));
-                p.drawLine(flag.x, kFlagHeight + 3, flag.x2, kFlagHeight + 3);
+                p.drawLine(flag.x, kFlagHeight() + uiPx(3), flag.x2, kFlagHeight() + uiPx(3));
             }
 
             p.setPen(QPen(line, 1, Qt::DashLine));
@@ -902,14 +903,14 @@ void WaveformView::drawCursors(QPainter &p, const QRect &plot, const QVector<Fla
             }
 
             if (flag.interval && flag.endShown) {
-                p.drawLine(flag.x2, kFlagHeight + 3, flag.x2, plot.bottom());
+                p.drawLine(flag.x2, kFlagHeight() + uiPx(3), flag.x2, plot.bottom());
             }
 
             p.fillRect(flag.plate, base);
 
             if (!flag.text.isEmpty()) {
                 p.setPen(c.markText);
-                drawTextLine(p, fm, flag.plate.adjusted(3, 0, 0, 0), flag.text);
+                drawTextLine(p, fm, flag.plate.adjusted(uiPx(3), 0, 0, 0), flag.text);
             }
 
             if (flag.startShown && !flag.signal.isEmpty()) {
@@ -918,10 +919,10 @@ void WaveformView::drawCursors(QPainter &p, const QRect &plot, const QVector<Fla
                         continue;
                     }
 
-                    const int top = qMax(rowTop(row), kRuler);
+                    const int top = qMax(rowTop(row), kRuler());
                     QPolygonF pointer;
 
-                    pointer << QPointF(flag.x - 5, top) << QPointF(flag.x + 5, top) << QPointF(flag.x, top + 7);
+                    pointer << QPointF(flag.x - uiPx(5), top) << QPointF(flag.x + uiPx(5), top) << QPointF(flag.x, top + uiPx(7));
                     p.save();
                     p.setRenderHint(QPainter::Antialiasing, true);
                     p.setPen(Qt::NoPen);
@@ -937,7 +938,7 @@ void WaveformView::drawCursors(QPainter &p, const QRect &plot, const QVector<Fla
         const int x = static_cast<int>(std::lround(timeToX(m_hoverTime)));
 
         p.setPen(c.hoverLine);
-        p.drawLine(x, kRuler, x, plot.bottom());
+        p.drawLine(x, kRuler(), x, plot.bottom());
     }
 
     for (int i = 0; i < 2; i++) {
@@ -946,10 +947,10 @@ void WaveformView::drawCursors(QPainter &p, const QRect &plot, const QVector<Fla
         }
 
         const int x = static_cast<int>(std::lround(timeToX(m_cursor[i])));
-        const QRect label(x + 1, kRuler - 14, 20, 13);
+        const QRect label(x + 1, kRuler() - uiPx(14), uiPx(20), uiPx(13));
 
         p.setPen(c.cursor[i]);
-        p.drawLine(x, kRuler - 14, x, plot.bottom());
+        p.drawLine(x, kRuler() - uiPx(14), x, plot.bottom());
         p.fillRect(label, c.cursor[i]);
         p.setPen(c.cursorText);
         p.drawText(label, Qt::AlignCenter, QStringLiteral("X%1").arg(i + 1));
@@ -975,7 +976,7 @@ void WaveformView::drawCursors(QPainter &p, const QRect &plot, const QVector<Fla
             y = m_hoverY - 8 - size.height();
         }
 
-        const QRect plate(QPoint(qMax(x, plot.left()), qMax(y, kRuler)), size);
+        const QRect plate(QPoint(qMax(x, plot.left()), qMax(y, kRuler())), size);
 
         p.setPen(c.dim);
         p.setBrush(c.header);
@@ -1043,14 +1044,14 @@ QVector<WaveformView::Flag> WaveformView::markFlags() const
     for (int k = 0; k < flags.size(); k++) {
         Flag &flag = flags[k];
         const int room = ((k + 1 < flags.size()) ? flags[k + 1].x : plot.right() + 1) - flag.x - 2;
-        const int available = qMin(kFlagMaxWidth, room) - 6;
-        int width = 8;
+        const int available = qMin(kFlagMaxWidth(), room) - uiPx(6);
+        int width = uiPx(8);
 
         flag.text = (available >= fm.horizontalAdvance(QStringLiteral("…")) * 2)
                         ? fm.elidedText(flag.text, Qt::ElideRight, available)
                         : QString();
-        width = flag.text.isEmpty() ? 8 : fm.horizontalAdvance(flag.text) + 6;
-        flag.plate = QRect(flag.x, 1, qMax(3, qMin(width, room)), kFlagHeight);
+        width = flag.text.isEmpty() ? uiPx(8) : fm.horizontalAdvance(flag.text) + uiPx(6);
+        flag.plate = QRect(flag.x, 1, qMax(uiPx(3), qMin(width, room)), kFlagHeight());
     }
 
     return flags;
@@ -1060,8 +1061,8 @@ int WaveformView::flagAt(const QPoint &pos) const
 {
     for (const Flag &flag : markFlags()) {
         /* Флажок и древко на шкале: в узкий флажок без подписи попасть иначе трудно. */
-        if (flag.plate.adjusted(-3, 0, 0, 0).contains(pos)
-            || (qAbs(pos.x() - flag.x) <= 3 && pos.y() >= 0 && pos.y() < kRuler)) {
+        if (flag.plate.adjusted(-uiPx(3), 0, 0, 0).contains(pos)
+            || (qAbs(pos.x() - flag.x) <= uiPx(3) && pos.y() >= 0 && pos.y() < kRuler())) {
             return flag.index;
         }
     }

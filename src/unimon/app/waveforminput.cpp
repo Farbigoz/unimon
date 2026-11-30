@@ -40,7 +40,7 @@ QPoint eventPos(const Event *event)
 
 bool WaveformView::nearNameBorder(const QPoint &pos) const
 {
-    return qAbs(pos.x() - nameWidth()) <= kBorderGrip;
+    return qAbs(pos.x() - nameWidth()) <= kBorderGrip();
 }
 
 void WaveformView::wheelEvent(QWheelEvent *event)
@@ -49,6 +49,12 @@ void WaveformView::wheelEvent(QWheelEvent *event)
     const int delta = event->angleDelta().y();
 
     if (delta == 0) {
+        return;
+    }
+
+    /* Ctrl + колесо - высота лучей, над графиком и над именами. */
+    if (event->modifiers() & Qt::ControlModifier) {
+        zoomRowsAround(pos.y(), std::pow(1.25, delta / 120.0));
         return;
     }
 
@@ -77,7 +83,7 @@ int WaveformView::cursorAt(const QPoint &pos) const
 
     const TimeUs viewEnd = m_axis.end();
     int best = -1;
-    int bestDistance = kGrabPx + 1;
+    int bestDistance = kGrabPx() + 1;
 
     for (int i = 0; i < 2; i++) {
         if (!m_cursorSet[i] || m_cursor[i] < m_axis.start() || m_cursor[i] > viewEnd) {
@@ -186,7 +192,7 @@ void WaveformView::mousePressEvent(QMouseEvent *event)
         update();
 
         /* Правая кнопка по пустому месту колонки имён: здесь заводят группу. */
-        if (event->button() == Qt::RightButton && row < 0 && pos.y() >= kRuler && !m_layout.grouped()) {
+        if (event->button() == Qt::RightButton && row < 0 && pos.y() >= kRuler() && !m_layout.grouped()) {
             QMenu menu(this);
 
             cancelDrags();
@@ -218,7 +224,7 @@ void WaveformView::mousePressEvent(QMouseEvent *event)
     }
 
     /* Шкала времени: левая кнопка ставит X1, правая X2, и курсор можно вести, не отпуская. */
-    if (pos.y() < kRuler) {
+    if (pos.y() < kRuler()) {
         /* Правая кнопка по флажку метки - меню метки, а не курсор. */
         const int flag = (event->button() == Qt::RightButton) ? flagAt(pos) : -1;
 
@@ -319,7 +325,7 @@ void WaveformView::mouseMoveEvent(QMouseEvent *event)
     }
 
     if (m_resizeNames) {
-        setNameWidth(pos.x());
+        setNameWidth(static_cast<int>(std::lround(pos.x() / uiScale())));
         return;
     }
 
@@ -329,7 +335,7 @@ void WaveformView::mouseMoveEvent(QMouseEvent *event)
 
     /* Луч держат за имя: окно, курсоры и время под указателем не трогаем. */
     if (m_rowDrag >= 0) {
-        if (!m_rowDragActive && qAbs(pos.y() - m_rowDragPressY) > kRowDragPx) {
+        if (!m_rowDragActive && qAbs(pos.y() - m_rowDragPressY) > kRowDragPx()) {
             m_rowDragActive = true;
             setCursor(Qt::ClosedHandCursor);
         }
@@ -494,7 +500,7 @@ int WaveformView::insertionY(const int index) const
         return rowTop(rows[index]);
     }
 
-    return rows.isEmpty() ? kRuler : rowTop(rows.last()) + m_layout.rowHeight(m_layout.trace(rows.last()));
+    return rows.isEmpty() ? kRuler() : rowTop(rows.last()) + m_layout.rowHeight(m_layout.trace(rows.last()));
 }
 
 void WaveformView::moveRowDrag(const int y)
@@ -512,7 +518,7 @@ void WaveformView::moveRowDrag(const int y)
         const QVector<RowItem> &items = m_layout.rowItems();
         const int header = headerAt(y);
         const int row = rowAt(y);
-        const int bottom = kRuler - m_scroll->value() + m_layout.contentHeight();
+        const int bottom = kRuler() - m_scroll->value() + m_layout.contentHeight();
 
         if (header >= 0) {
             m_dropHeader = header;
@@ -535,8 +541,8 @@ void WaveformView::moveRowDrag(const int y)
     }
 
     /* Указатель у верхнего или нижнего края списка: список едет сам, пока его там держат. */
-    const bool nearEdge = (y < plot.top() + kAutoScrollZone && m_scroll->value() > m_scroll->minimum())
-                          || (y > plot.bottom() - kAutoScrollZone && m_scroll->value() < m_scroll->maximum());
+    const bool nearEdge = (y < plot.top() + kAutoScrollZone() && m_scroll->value() > m_scroll->minimum())
+                          || (y > plot.bottom() - kAutoScrollZone() && m_scroll->value() < m_scroll->maximum());
 
     if (nearEdge && !m_autoScroll->isActive()) {
         m_autoScroll->start();
@@ -555,8 +561,8 @@ void WaveformView::autoScrollRows()
     }
 
     const QRect plot = plotRect();
-    const int above = plot.top() + kAutoScrollZone - m_rowDragY;
-    const int below = m_rowDragY - (plot.bottom() - kAutoScrollZone);
+    const int above = plot.top() + kAutoScrollZone() - m_rowDragY;
+    const int below = m_rowDragY - (plot.bottom() - kAutoScrollZone());
 
     /* Чем дальше за край зоны, тем быстрее: от пары пикселей до полутора строк за шаг. */
     if (above > 0) {
@@ -691,6 +697,26 @@ void WaveformView::keyPressEvent(QKeyEvent *event)
     const bool shift = modifiers & Qt::ShiftModifier;
     const bool alt = modifiers & Qt::AltModifier;
 
+    /* Ctrl + "+" / "-" - лучи выше / ниже, Ctrl + 0 - обычной высоты. */
+    if (ctrl && !alt) {
+        const int key = event->key();
+
+        if (key == Qt::Key_Plus || key == Qt::Key_Equal) {
+            zoomRowsAround(kRuler(), 1.25);
+            return;
+        }
+
+        if (key == Qt::Key_Minus) {
+            zoomRowsAround(kRuler(), 0.8);
+            return;
+        }
+
+        if (key == Qt::Key_0) {
+            zoomRowsAround(kRuler(), 1.0 / m_rowZoom);
+            return;
+        }
+    }
+
     /* Стрелки: со Ctrl - к закладке, без него - X1 (с Shift - X2) на соседнюю смену значения выбранного луча. */
     if ((event->key() == Qt::Key_Right || event->key() == Qt::Key_Left) && !alt) {
         const bool forward = event->key() == Qt::Key_Right;
@@ -735,7 +761,7 @@ void WaveformView::mouseDoubleClickEvent(QMouseEvent *event)
     const QPoint pos = eventPos(event);
 
     /* Двойной щелчок по шкале - закладка. Первое нажатие поставило туда X1: возвращаем его. */
-    if (event->button() == Qt::LeftButton && pos.y() < kRuler && pos.x() >= nameWidth() && pos.x() <= plotRect().right()) {
+    if (event->button() == Qt::LeftButton && pos.y() < kRuler() && pos.x() >= nameWidth() && pos.x() <= plotRect().right()) {
         const TimeUs t = xToTime(pos.x());
         const TimeUs at = (event->modifiers() & Qt::AltModifier) ? t : snapToEdge(t);
 
@@ -764,7 +790,7 @@ bool WaveformView::event(QEvent *event)
     const QPoint pos = help->pos();
     QString text;
 
-    if (pos.x() < nameWidth() && pos.y() >= kRuler) {
+    if (pos.x() < nameWidth() && pos.y() >= kRuler()) {
         const int row = rowAt(pos.y());
         const int header = (row < 0) ? headerAt(pos.y()) : -1;
 
@@ -784,7 +810,7 @@ bool WaveformView::event(QEvent *event)
                 text += QStringLiteral("\nПравая кнопка - меню группы; луч можно бросить на заголовок");
             }
         }
-    } else if (pos.y() < kRuler) {
+    } else if (pos.y() < kRuler()) {
         const int flag = flagAt(pos);
 
         if (flag >= 0) {
@@ -858,7 +884,7 @@ void WaveformView::finishSelection(const int x)
     update();
 
     /* Узкое выделение - скорее дрогнувшая рука: масштаб не трогаем. */
-    if (x1 - x0 < kMinSelectPx) {
+    if (x1 - x0 < kMinSelectPx()) {
         return;
     }
 

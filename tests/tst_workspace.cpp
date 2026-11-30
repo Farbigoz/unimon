@@ -107,6 +107,7 @@ private slots:
         ws.plots[0].groups = {GroupConfig{QStringLiteral("Канал К"), true}, GroupConfig{QStringLiteral("пустая"), false}};
         ws.plots[0].traces[0].group = QStringLiteral("Канал К");
         ws.plots[0].nameWidth = 345;
+        ws.plots[0].rowZoom = 2.5;
 
         Workspace out;
         QString error;

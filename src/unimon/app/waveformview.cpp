@@ -65,7 +65,7 @@ WaveformView::WaveformView(Registry *registry, QWidget *parent)
     connect(m_marks, &MarkStore::changed, this, [this] { update(); });
 
     m_scroll = new QScrollBar(Qt::Vertical, this);
-    m_scroll->setSingleStep(kRowHeight);
+    applyRowHeights();
     connect(m_scroll, &QScrollBar::valueChanged, this, [this] { update(); });
 
     m_hscroll = new QScrollBar(Qt::Horizontal, this);
@@ -75,7 +75,7 @@ WaveformView::WaveformView(Registry *registry, QWidget *parent)
     connect(m_hscroll, &QScrollBar::actionTriggered, this, &WaveformView::onHScrollAction);
     connect(m_hscroll, &QScrollBar::sliderReleased, this, [this] { updateHScroll(); });
 
-    setMinimumSize(kDefaultNameWidth + 200, kRuler + 3 * kRowHeight + m_hscrollHeight);
+    setMinimumSize(uiPx(kDefaultNameWidth + 200), kRuler() + 3 * kLabelHeight() + m_hscrollHeight);
 
     connect(registry, &Registry::signalAdded, this, &WaveformView::resolve);
     connect(registry, &Registry::aboutToReset, this, &WaveformView::onAboutToReset);
@@ -181,17 +181,17 @@ bool WaveformView::rowVisible(const int row) const
 
     const int top = rowTop(row);
 
-    return top + m_layout.rowHeight(m_layout.trace(row)) > kRuler && top <= plotRect().bottom();
+    return top + m_layout.rowHeight(m_layout.trace(row)) > kRuler() && top <= plotRect().bottom();
 }
 
 int WaveformView::nameWidth() const
 {
-    return qMax(kMinNameWidth, qMin(m_nameWidth, width() - m_scroll->width() - kMinPlotWidth));
+    return qMax(kMinNameWidth(), qMin(uiPx(m_nameWidth), width() - m_scroll->width() - kMinPlotWidth()));
 }
 
 void WaveformView::setNameWidth(const int width)
 {
-    const int bounded = qBound(kMinNameWidth, width, 4000);
+    const int bounded = qBound(120, width, 4000);
 
     if (bounded == m_nameWidth) {
         return;
@@ -476,8 +476,8 @@ void WaveformView::placeCursorAt(const int index, const TimeUs time)
 
 QRect WaveformView::plotRect() const
 {
-    return QRect(nameWidth(), kRuler, qMax(1, width() - nameWidth() - m_scroll->width()),
-                 qMax(1, height() - kRuler - m_hscrollHeight));
+    return QRect(nameWidth(), kRuler(), qMax(1, width() - nameWidth() - m_scroll->width()),
+                 qMax(1, height() - kRuler() - m_hscrollHeight));
 }
 
 double WaveformView::timeToX(const TimeUs t) const
@@ -602,6 +602,47 @@ void WaveformView::setGroupCollapsed(const QString &group, const bool collapsed)
     update();
 }
 
+void WaveformView::setRowZoom(const double zoom)
+{
+    const double bounded = std::isfinite(zoom) ? qBound(1.0, zoom, kMaxRowZoom) : 1.0;
+
+    if (bounded == m_rowZoom) {
+        return;
+    }
+
+    m_rowZoom = bounded;
+    cancelRowDrag();
+    applyRowHeights();
+    updateScrollBar();
+    update();
+}
+
+void WaveformView::applyRowHeights()
+{
+    const double scale = uiScale() * m_rowZoom;
+    const auto height = [scale](const int base) { return static_cast<int>(std::lround(base * scale)); };
+
+    m_layout.setRowHeights(height(TraceLayout::kRowHeight), height(TraceLayout::kAnalogRowHeight),
+                           uiPx(TraceLayout::kHeaderHeight));
+    m_scroll->setSingleStep(kLabelHeight());
+}
+
+void WaveformView::zoomRowsAround(const int y, const double factor)
+{
+    /* Точка списка под указателем остаётся под ним: прокрутка растёт вместе со списком. */
+    const int offset = qMax(0, y - kRuler());
+    const int oldHeight = m_layout.contentHeight();
+    const double anchor = m_scroll->value() + offset;
+
+    setRowZoom(m_rowZoom * factor);
+
+    const int newHeight = m_layout.contentHeight();
+
+    if (oldHeight > 0 && newHeight != oldHeight) {
+        m_scroll->setValue(static_cast<int>(std::lround(anchor * newHeight / oldHeight)) - offset);
+    }
+}
+
 int WaveformView::rowTop(const int row) const
 {
     const int content = m_layout.contentTop(row);
@@ -609,17 +650,17 @@ int WaveformView::rowTop(const int row) const
     /* Луч свёрнутой группы на экране не стоит: считаем его ниже всего списка, где он не виден. */
     const int top = (content >= 0) ? content : m_layout.contentHeight() + height();
 
-    return kRuler - m_scroll->value() + top;
+    return kRuler() - m_scroll->value() + top;
 }
 
 int WaveformView::rowAt(const int y) const
 {
-    return (y < kRuler) ? -1 : m_layout.traceAt(y - kRuler + m_scroll->value());
+    return (y < kRuler()) ? -1 : m_layout.traceAt(y - kRuler() + m_scroll->value());
 }
 
 int WaveformView::headerAt(const int y) const
 {
-    return (y < kRuler) ? -1 : m_layout.headerAt(y - kRuler + m_scroll->value());
+    return (y < kRuler()) ? -1 : m_layout.headerAt(y - kRuler() + m_scroll->value());
 }
 
 QRect WaveformView::traceRect(const int row) const
@@ -641,15 +682,15 @@ QRect WaveformView::groupHeaderRect(const QString &group) const
 
     const RowItem &item = m_layout.rowItems()[index];
 
-    return QRect(0, kRuler - m_scroll->value() + item.top, width(), item.height);
+    return QRect(0, kRuler() - m_scroll->value() + item.top, width(), item.height);
 }
 
 void WaveformView::updateScrollBar()
 {
-    const int page = qMax(1, height() - kRuler - m_hscrollHeight);
+    const int page = qMax(1, height() - kRuler() - m_hscrollHeight);
     const int w = m_scroll->sizeHint().width();
 
-    m_scroll->setGeometry(width() - w, kRuler, w, page);
+    m_scroll->setGeometry(width() - w, kRuler(), w, page);
     m_scroll->setPageStep(page);
     m_scroll->setRange(0, qMax(0, m_layout.contentHeight() - page));
 

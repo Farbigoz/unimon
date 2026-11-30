@@ -26,6 +26,7 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QToolTip>
+#include <QWheelEvent>
 #include <QClipboard>
 #include <QtTest>
 
@@ -2532,6 +2533,70 @@ private slots:
                                                   QStringLiteral("d/g/a")}));
         QCOMPARE(other.traceGroup(2), QStringLiteral("N"));
         QCOMPARE(other.traceGroup(1), QString());
+    }
+
+    void rowsGetTallerWithCtrlWheelAndKeys()
+    {
+        ClockedRegistry registry;
+        WaveformView view(&registry);
+
+        view.addSignals({QStringLiteral("d/g/a"), QStringLiteral("d/g/b"), QStringLiteral("d/g/c")});
+        view.resize(kNameWidth + 600, 400);
+        view.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+        const auto wheel = [&view](const QPoint &pos, const int delta, const Qt::KeyboardModifiers modifiers) {
+            QWheelEvent event(QPointF(pos), QPointF(view.mapToGlobal(pos)), QPoint(), QPoint(0, delta), Qt::NoButton,
+                              modifiers, Qt::NoScrollPhase, false);
+
+            QApplication::sendEvent(&view, &event);
+        };
+
+        QCOMPARE(view.rowZoom(), 1.0);
+        QCOMPARE(view.traceRect(1).height(), 28);
+
+        /* Ctrl + колесо над графиком - лучи выше, масштаб по времени не меняется. */
+        const TimeUs span = view.viewSpan();
+
+        wheel(QPoint(kNameWidth + 100, 100), 120, Qt::ControlModifier);
+        QCOMPARE(view.rowZoom(), 1.25);
+        QCOMPARE(view.traceRect(1).height(), 35);
+        QCOMPARE(view.traceRect(1).top(), kRuler + 35);
+        QCOMPARE(view.viewSpan(), span);
+
+        /* Над колонкой имён - так же, а не прокрутка списка. */
+        wheel(QPoint(40, 100), -120, Qt::ControlModifier);
+        QCOMPARE(view.rowZoom(), 1.0);
+
+        /* Ниже обычной высоты лучи не становятся. */
+        wheel(QPoint(40, 100), -240, Qt::ControlModifier);
+        QCOMPARE(view.rowZoom(), 1.0);
+
+        QTest::keyClick(&view, Qt::Key_Equal, Qt::ControlModifier);
+        QTest::keyClick(&view, Qt::Key_Plus, Qt::ControlModifier);
+        QCOMPARE(view.rowZoom(), 1.25 * 1.25);
+        QTest::keyClick(&view, Qt::Key_Minus, Qt::ControlModifier);
+        QCOMPARE(view.rowZoom(), 1.25);
+        QTest::keyClick(&view, Qt::Key_0, Qt::ControlModifier);
+        QCOMPARE(view.rowZoom(), 1.0);
+
+        view.setRowZoom(100.0);
+        QCOMPARE(view.rowZoom(), WaveformView::kMaxRowZoom);
+        view.grab();
+
+        /* Высота лучей входит в описание графика. */
+        PlotTab tab(&registry);
+
+        tab.view()->setRowZoom(3.0);
+
+        const PlotConfig config = tab.config();
+
+        QCOMPARE(config.rowZoom, 3.0);
+
+        PlotTab other(&registry);
+
+        other.applyConfig(config);
+        QCOMPARE(other.view()->rowZoom(), 3.0);
     }
 
     void nameColumnIsResizedByDraggingItsBorder()

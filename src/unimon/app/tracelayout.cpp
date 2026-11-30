@@ -216,7 +216,15 @@ TraceStyle TraceLayout::effectiveStyle(const Trace &trace) const
 
 int TraceLayout::rowHeight(const Trace &trace) const
 {
-    return effectiveStyle(trace) == TraceStyle::Analog ? kAnalogRowHeight : kRowHeight;
+    return effectiveStyle(trace) == TraceStyle::Analog ? m_analogRowHeight : m_rowHeight;
+}
+
+void TraceLayout::setRowHeights(const int row, const int analogRow, const int header)
+{
+    m_rowHeight = qMax(1, row);
+    m_analogRowHeight = qMax(1, analogRow);
+    m_headerHeight = qMax(1, header);
+    invalidateRows();
 }
 
 bool TraceLayout::resolve(const QString &path, const int signal)
@@ -699,7 +707,7 @@ const QVector<TraceLayout::RowItem> &TraceLayout::rowItems() const
 
         header.group = group;
         header.top = top;
-        header.height = kHeaderHeight;
+        header.height = m_headerHeight;
         top += header.height;
         m_items.append(header);
 

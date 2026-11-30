@@ -218,6 +218,7 @@ PlotConfig PlotTab::config() const
     config.traces = m_view->traceConfigs();
     config.groups = m_view->groupConfigs();
     config.nameWidth = m_view->nameWidthSetting();
+    config.rowZoom = m_view->rowZoom();
 
     return config;
 }
@@ -231,6 +232,7 @@ void PlotTab::applyConfig(const PlotConfig &config)
     m_view->setWallClock(config.wallClock);
     m_view->setViewSpan(config.spanUs);
     m_view->setNameWidth(config.nameWidth);
+    m_view->setRowZoom(config.rowZoom);
     m_view->setGroupConfigs(config.groups);
     m_view->setTraceConfigs(config.traces);
 }

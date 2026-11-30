@@ -176,9 +176,10 @@ public:
     QVector<int> selectedTraces() const;
 
     /*
-     * Ширина колонки имён. Заданная ширина хранится как есть (nameWidthSetting), а на
-     * экране колонка не шире, чем позволяет окно: графику остаётся не меньше 150 пикселей.
-     * Меняется мышью за границу между именами и графиком.
+     * Ширина колонки имён. Заданная ширина (nameWidthSetting, setNameWidth) - в пикселях
+     * при 96 dpi: на экране 175% та же настройка даёт колонку в 1,75 раза шире, под
+     * крупный шрифт. На экране (nameWidth) колонка не шире, чем позволяет окно: графику
+     * остаётся не меньше 150 пикселей при 96 dpi. Меняется мышью за границу между именами и графиком.
      */
     int nameWidth() const;
     int nameWidthSetting() const { return m_nameWidth; }
@@ -223,6 +224,15 @@ public:
 
     /* Показать всё принятое по лучам экрана; без данных - весь захват, если он не пуст. */
     void fitAll();
+
+    /*
+     * Вертикальный масштаб: во сколько раз строки лучей выше обычных (1 - обычные,
+     * не больше kMaxRowZoom). Заголовки групп и шкала не меняются. Ctrl + колесо,
+     * Ctrl + "+" / Ctrl + "-", Ctrl + 0 - обычная высота.
+     */
+    static constexpr double kMaxRowZoom = 8.0;
+    double rowZoom() const { return m_rowZoom; }
+    void setRowZoom(double zoom);
 
     void clearCursors();
 
@@ -403,6 +413,8 @@ private:
     void onAboutToReset();
     void resolve(int signalId);
     void zoomAround(TimeUs anchor, double factor);
+    void applyRowHeights();
+    void zoomRowsAround(int y, double factor);
     void groupsChanged();
     void setGroupOfPaths(const QStringList &paths, const QString &group);
     void removeSelected();
@@ -526,7 +538,8 @@ private:
     int m_hoverY = 0;
     TimeUs m_hoverTime = 0;
     bool m_collapseOnRelease = false; // щелчок по одному из нескольких выбранных: остальные снимутся при отпускании
-    int m_nameWidth = 280;
+    int m_nameWidth = 280;       // пиксели при 96 dpi
+    double m_rowZoom = 1.0;
     bool m_resizeNames = false; // тянут границу колонки имён
 
     quint64 m_seenRevision = 0;

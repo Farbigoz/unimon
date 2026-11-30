@@ -112,6 +112,7 @@ QJsonObject plotToJson(const PlotConfig &plot)
     o.insert(QStringLiteral("axis"), plot.wallClock ? QStringLiteral("wall") : QStringLiteral("elapsed"));
     o.insert(QStringLiteral("spanUs"), static_cast<double>(plot.spanUs));
     o.insert(QStringLiteral("nameWidth"), plot.nameWidth);
+    o.insert(QStringLiteral("rowZoom"), plot.rowZoom);
     o.insert(QStringLiteral("traces"), traces);
 
     if (!groups.isEmpty()) {
@@ -134,6 +135,10 @@ PlotConfig plotFromJson(const QJsonObject &o)
     const double nameWidth = o.value(QStringLiteral("nameWidth")).toDouble(defaults.nameWidth);
 
     plot.nameWidth = (nameWidth >= 1.0 && nameWidth <= 10000.0) ? static_cast<int>(nameWidth) : defaults.nameWidth;
+
+    const double rowZoom = o.value(QStringLiteral("rowZoom")).toDouble(defaults.rowZoom);
+
+    plot.rowZoom = (rowZoom >= 1.0 && rowZoom <= 8.0) ? rowZoom : defaults.rowZoom;
 
     const QJsonValue span = o.value(QStringLiteral("spanUs"));
 
@@ -228,7 +233,8 @@ bool writeJson(const QString &path, const QJsonObject &json, QString *error)
 bool operator==(const PlotConfig &a, const PlotConfig &b)
 {
     return a.name == b.name && a.timeMode == b.timeMode && a.wallClock == b.wallClock && a.spanUs == b.spanUs
-           && a.traces == b.traces && a.groups == b.groups && a.nameWidth == b.nameWidth;
+           && a.traces == b.traces && a.groups == b.groups && a.nameWidth == b.nameWidth
+           && a.rowZoom == b.rowZoom;
 }
 
 bool operator==(const Workspace &a, const Workspace &b)
